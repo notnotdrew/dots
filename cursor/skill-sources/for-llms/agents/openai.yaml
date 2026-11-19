@@ -1,0 +1,4 @@
+interface:
+  display_name: "For LLMs"
+  short_description: "Rewrite drafts so an agent has fewer valid readings"
+  default_prompt: "Use $for-llms to rewrite this draft so an agent executing it has fewer valid readings"
