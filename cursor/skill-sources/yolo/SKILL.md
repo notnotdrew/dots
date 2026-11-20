@@ -3,7 +3,7 @@ name: yolo
 description: >-
   Judges a named change on two binary axes: customer impact (hits or
   misses) and leftover after undo (leftover or clean), then sets
-  Attention to yolo, justify, watch, or hold. Use when the user asks
+  Attention to yolo, why, look, or stop. Use when the user asks
   whether a change is yolo, how much human attention a PR review or
   design decision needs, or about customer impact, reverse,
   reversibility, or leftover. Do not use to review correctness, explain
@@ -27,7 +27,7 @@ The named job is the outcome the named change is for, in one sentence. Not the t
 
 ## The question
 
-Impact and Reverse are independent. Attention is their AND. Skip ranking Attention labels.
+Impact and Reverse are independent. Attention is their AND. Skip ranking Attention labels. Skip ranking the glyphs.
 
 **Impact** is `hits` or `misses`.
 
@@ -51,7 +51,7 @@ Restoring the source tree is not enough when a leftover effect remains.
 
 If the named change contains at least one leftover effect, Reverse is `leftover`.
 
-If the named change includes a leftover-class effect and you cannot tell whether that effect remains after undo, ask once. If the leftover fact is still missing after that ask, stop. Skip picking Reverse.
+If the named change includes a leftover-class effect and you cannot tell whether that effect remains after undo, ask once. If the leftover fact is still missing after that ask, write the missing fact. Skip picking Reverse. Skip filling Attention.
 
 If you cannot name a leftover effect, Reverse is `clean`.
 
@@ -59,12 +59,14 @@ If you cannot name a leftover effect, Reverse is `clean`.
 
 | Impact | Reverse | Attention | Act |
 | --- | --- | --- | --- |
-| misses | clean | yolo | proceed; skip waiting for the user before merge |
-| misses | leftover | justify | write why the named job is worth the leftover effect; skip waiting for a named decision |
-| hits | clean | watch | name the observable behavior and the undo; do not merge until the user has seen that behavior |
-| hits | leftover | hold | stop; do not merge until the user names a decision |
+| misses | clean | 🟢 yolo | proceed; skip waiting for the user before merge |
+| misses | leftover | ❓ why | write the worth-reason; skip waiting for a named decision |
+| hits | clean | 👀 look | name the observable behavior and the undo; do not merge until the user has seen that behavior |
+| hits | leftover | 🛑 stop | do not merge until the user names a decision |
 
-`justify` and `watch` are different labels. `justify` writes why the named job is worth the leftover effect, then skips waiting for a named decision. `watch` names the observable behavior and the undo. Skip treating `justify` as `hold`.
+The glyph is bound to that Attention label. Write both on the Attention line. Skip a glyph that is not in this table. Skip reading 🟢 ❓ 👀 🛑 as a severity order.
+
+`why` and `look` are different labels. For `why`, write the worth-reason, then skip waiting for a named decision. The worth-reason is why the named job is worth the leftover effect. For `look`, name the observable behavior and the undo. Skip treating `why` as `stop`.
 
 Not this question:
 
@@ -78,7 +80,7 @@ Not this question:
 1. **The named change.** If the user named no diff, branch, PR, files, design, or "this change", and the current branch has no diff against the trunk merge-base, ask once. Skip inventing a change. If the named input is a design with no diff, read that design as the named change.
 2. **Impact.** Name the person and the observable behavior, or write `none`. If at least one observable behavior exists, Impact is `hits`.
 3. **Reverse.** Name the leftover effect, or write `undo restores prior state`. If at least one leftover effect exists, Reverse is `leftover`. If a leftover-class effect is present and you cannot tell whether it remains after undo, ask once. Skip guessing leftover.
-4. **Attention.** AND the two labels. Write the output shape. For `justify`, write why the named job is worth the leftover effect. If that reason is missing, ask once. Skip inventing a job. Skip a reason that only restates that the leftover effect is how the named job works.
+4. **Attention.** AND the two labels. Write the output shape. For `why`, write the worth-reason. If that worth-reason is missing, ask once. Skip inventing a job. Skip a worth-reason that only restates that the leftover effect is how the named job works.
 
 ## Output
 
@@ -87,16 +89,16 @@ Use this shape, and nothing else:
 ```markdown
 Impact: misses — none
 Reverse: clean — undo restores prior state
-Attention: yolo
+Attention: 🟢 yolo
 Act: proceed; skip waiting for the user before merge
 ```
 
-If an escape fired, write the missing fact and stop. Skip filling Attention.
+If an escape fired, write the missing fact. Skip filling Attention.
 
 - Impact is `hits` or `misses`. After the em dash: the named observable behavior, or `none`.
 - Reverse is `leftover` or `clean`. After the em dash: the named leftover effect, or `undo restores prior state`.
-- Attention is `yolo`, `justify`, `watch`, or `hold`.
-- Act is that Attention row's act. For `justify`, include why the named job is worth the leftover effect. For `watch`, name the observable behavior and the undo. For `hold`, name the decision the user must make before merge.
+- Attention is `🟢 yolo`, `❓ why`, `👀 look`, or `🛑 stop`. Glyph then label.
+- Act is that Attention row's act. For `why`, include the worth-reason. For `look`, name the observable behavior and the undo. For `stop`, name the decision the user must make before merge.
 - Say each finding once. No other headings.
 
 ## Examples
@@ -106,44 +108,44 @@ If an escape fired, write the missing fact and stop. Skip filling Attention.
 ```markdown
 Impact: misses — none
 Reverse: clean — undo restores prior state
-Attention: yolo
+Attention: 🟢 yolo
 Act: proceed; skip waiting for the user before merge
 ```
 
-**justify.** One-way analytics event to a third party. No observable behavior.
+**why.** One-way analytics event to a third party. No observable behavior.
 
 ```markdown
 Impact: misses — none
 Reverse: leftover — the third-party write stays after undo
-Attention: justify
+Attention: ❓ why
 Act: keep signup counts in the vendor after a rollback; skip waiting for a named decision
 ```
 
-**watch.** Checkout button copy. Undo restores the old string.
+**look.** Checkout button copy. Undo restores the old string.
 
 ```markdown
 Impact: hits — a buyer sees different checkout button copy
 Reverse: clean — undo restores prior state
-Attention: watch
+Attention: 👀 look
 Act: do not merge until the user has seen the checkout button copy; undo restores the old string
 ```
 
-**hold.** Invoice backfill rewrites billed totals.
+**stop.** Invoice backfill rewrites billed totals.
 
 ```markdown
 Impact: hits — a billed user sees a different invoice total
 Reverse: leftover — the backfill does not unwrite after undo
-Attention: hold
-Act: stop; do not merge until the user names a decision on whether billed totals may be rewritten
+Attention: 🛑 stop
+Act: do not merge until the user names a decision on whether billed totals may be rewritten
 ```
 
-**Mixed, hold.** Checkout copy (`hits`, `clean`) and a one-way third-party write (`misses`, `leftover`). Attention is `hold`.
+**Mixed, stop.** Checkout copy (`hits`, `clean`) and a one-way third-party write (`misses`, `leftover`). Attention is `stop`.
 
 ```markdown
 Impact: hits — a buyer sees different checkout button copy
 Reverse: leftover — the third-party write stays after undo
-Attention: hold
-Act: stop; do not merge until the user names a decision on merging the third-party write with the copy change
+Attention: 🛑 stop
+Act: do not merge until the user names a decision on merging the third-party write with the copy change
 ```
 
 ## Relationship
