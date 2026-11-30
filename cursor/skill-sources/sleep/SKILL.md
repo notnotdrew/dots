@@ -8,9 +8,15 @@ disable-model-invocation: true
 
 Use this when a task must keep running on this Mac without idle sleep. Prefer the bundled script over changing `pmset` (no sudo, easy undo). Closing the lid still sleeps the machine.
 
+## Toggle (humans)
+
+`stay-awake` is on PATH. With no args it toggles: if the stay-awake launchd job is loaded, it stops it and says it will sleep now; if it is not, it starts it and says it will stay awake.
+
+Do not call the no-arg toggle from an agent. Infer enable / disable / status and pass that subcommand.
+
 ## Script
 
-Run from this skill directory:
+Run from this skill directory, or as `stay-awake` on PATH:
 
 ```bash
 scripts/stay-awake enable
@@ -36,3 +42,4 @@ Verify with `pmset -g assertions | grep caffeinate` if a sleep is reported despi
 - Change `pmset` or System Settings unless `caffeinate` is unavailable.
 - Leave stay-awake on after the user asks to undo.
 - Claim lid-closed sleep is prevented.
+- Call `stay-awake` with no args; that toggle is for a human at a terminal.

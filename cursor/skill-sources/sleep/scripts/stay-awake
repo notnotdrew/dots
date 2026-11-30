@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # Keep macOS from idle-sleeping so a long task can keep running.
-# Usage: stay-awake enable|disable|status
+# Usage: stay-awake [enable|disable|status]
+# No args toggles: off → stay awake, on → sleep.
 #
 # caffeinate runs under launchd rather than as a child of this script: a
 # backgrounded child is killed when the calling shell or agent session goes
@@ -22,11 +23,12 @@ die() {
 
 usage() {
   cat <<EOF
-Usage: ${SCRIPT_NAME} enable|disable|status
+Usage: ${SCRIPT_NAME} [enable|disable|status]
 
-  enable   Start caffeinate so the Mac will not idle-sleep
-  disable  Stop caffeinate and restore normal sleep
-  status   Print whether stay-awake is active
+  (no args)  Toggle: stay awake if off, sleep if on
+  enable     Start caffeinate so the Mac will not idle-sleep
+  disable    Stop caffeinate and restore normal sleep
+  status     Print whether stay-awake is active
 EOF
 }
 
@@ -84,15 +86,20 @@ cmd_status() {
 }
 
 cmd_enable() {
-  if is_loaded; then
+  if is_loaded && [[ -n "$(job_pid)" ]]; then
     echo "stay-awake: already on ($(describe_job))"
     return 0
   fi
-  write_plist
-  launchctl bootstrap "${DOMAIN}" "${PLIST}" ||
-    die "failed to load ${LABEL}"
+  if ! is_loaded; then
+    write_plist
+    launchctl bootstrap "${DOMAIN}" "${PLIST}" ||
+      die "failed to load ${LABEL}"
+  fi
+  # bootstrap loads the job into the session but does not spawn it;
+  # RunAtLoad only applies when the gui domain itself comes up.
   local pid
-  pid="$(job_pid)"
+  pid="$(launchctl kickstart -p "${DOMAIN}/${LABEL}" | tr -d '[:space:]')" ||
+    die "failed to start ${LABEL}"
   [[ -n "${pid}" ]] || die "loaded ${LABEL} but caffeinate is not running"
   echo "stay-awake: on (caffeinate pid ${pid})"
 }
@@ -108,8 +115,19 @@ cmd_disable() {
   echo "stay-awake: off"
 }
 
+cmd_toggle() {
+  if is_loaded; then
+    cmd_disable >/dev/null
+    echo "stay-awake: it will sleep now"
+  else
+    cmd_enable >/dev/null
+    echo "stay-awake: it will stay awake"
+  fi
+}
+
 main() {
   case "${1:-}" in
+    "") cmd_toggle ;;
     enable) cmd_enable ;;
     disable) cmd_disable ;;
     status) cmd_status ;;
