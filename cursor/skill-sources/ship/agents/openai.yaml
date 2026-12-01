@@ -1,4 +1,4 @@
 interface:
-  display_name: "Build it"
+  display_name: "Ship it"
   short_description: "Plan, draft PR, then isolated cleanup"
-  default_prompt: "Build it: "
+  default_prompt: "Ship it: "

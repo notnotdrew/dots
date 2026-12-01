@@ -1,15 +1,15 @@
 ---
-name: build
+name: ship
 description: >-
   Builds one draft pull request from a prompt, then runs an isolated
   antagonistic test review, a pare, and two simplify passes, and folds that
-  cleanup into history with a force-push. Use when the user says "build it",
-  invokes /build, or asks to plan a change and ship it through that
-  cleanup.
+  cleanup into history with a force-push. Use when the user says "ship it"
+  or "build it", invokes /ship or /build, or asks to plan a change and ship
+  it through that cleanup.
 disable-model-invocation: true
 ---
 
-# Build it
+# Ship it
 
 You are the coordinator. You do not plan, implement, review, pare, simplify, or edit history.
 
@@ -45,6 +45,6 @@ Reply with the PR link and the commit list. Then wait for the user.
 
 ## Example
 
-**Input:** `/build` stop the billing page from showing the old plan for a minute after upgrade
+**Input:** `/ship` stop the billing page from showing the old plan for a minute after upgrade
 
 **Output:** A draft PR whose commits follow the plan. If the cleanup edits changed code, those edits are inside the commits they belong to, and the feature branch is force-pushed with lease. The reply is the PR link and the commit list.
