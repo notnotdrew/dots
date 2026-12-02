@@ -24,6 +24,7 @@ alias rk='bin/rake'
 alias vi='vim'
 alias vim='vim'
 alias vrc='vim ~/.vimrc'
+alias ws=workspace
 alias wtc='wt switch --create --base=@'
 alias wtd='wt switch main'
 alias wtm='wt switch main'
