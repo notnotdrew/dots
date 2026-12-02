@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Start Cursor Agent with the workspace skill.
+#
+# Lives in ~/dots/bin (exposed as ~/bin via update_symlinks).
+#
+#   workspace                       /workspace
+#   workspace to /ship feature x    /workspace to /ship feature x
+set -euo pipefail
+
+prompt=/workspace
+if [[ $# -gt 0 ]]; then
+  prompt="/workspace $*"
+fi
+
+exec agent "$prompt"
