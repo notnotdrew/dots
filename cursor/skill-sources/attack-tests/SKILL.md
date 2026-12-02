@@ -1,12 +1,12 @@
 ---
 name: attack-tests
-description: Attacks new or changed tests by mutating production code, fixtures, and clocks to see whether the named examples still pass, then deletes or trims examples that are redundant, copy-locked, or more expensive to keep than the defect they catch. Leaves those edits unstaged. Use when the user asks for an antagonistic test review, mutation-style test review, coverage-theater check, which tests to remove, or whether specs would stay green if the implementation were deleted.
+description: Attacks new or changed tests by mutating production code, fixtures, and clocks to see whether the named examples still pass, then deletes, trims, or moves examples that are redundant, copy-locked, at the wrong layer, or more expensive to keep than the defect they catch. Leaves those edits unstaged. Use when the user asks for an antagonistic test review, mutation-style test review, coverage-theater check, which tests to remove, or whether specs would stay green if the implementation were deleted.
 disable-model-invocation: true
 ---
 
 # Attack Tests
 
-Treat the tests as the accused. Your job is to make the production behavior wrong — or stop it from running — and fix every named example that stays green. Then walk the same examples for deletion: redundant, useless, copy-locked, or more expensive to keep than the defect they catch.
+Treat the tests as the accused. Your job is to make the production behavior wrong — or stop it from running — and fix every named example that stays green. Then walk the same examples for the removal tells: redundant, useless, copy-locked, at the wrong layer, or more expensive to keep than the defect they catch.
 
 Apply those fixes in the working tree. Leave them unstaged. Stage or commit only when asked.
 
@@ -18,8 +18,8 @@ Prefer this over `test-design` when the question is "do these tests actually cat
 2. For each claim, find the production seam that should enforce it (callback, branch, payload, clock, guard).
 3. Load [attacks](references/attacks.md) and run the cheapest attack that could falsify the claim.
 4. Prefer a real mutation plus the relevant spec files. Label inspection-only findings as inspection-only.
-5. Walk every new or changed example for deletion, including ones the mutation turned red. Load the removal tells in [attacks](references/attacks.md).
-6. Apply the fixes in the working tree and leave them unstaged. A survivor gets the smallest change that makes this mutation fail in this example. A removal is deleted, or narrowed until the tell is gone.
+5. Walk every new or changed example for the removal tells, including ones the mutation turned red. Load the removal tells in [attacks](references/attacks.md).
+6. Apply the fixes in the working tree and leave them unstaged. A survivor gets the smallest change that makes this mutation fail in this example. A removal is deleted, narrowed until the tell is gone, or moved to the policy spec, service spec, or model spec that names that policy, service, or model. Wrong layer moves (create that spec if it is missing), or deletes when that spec already pins the branch (attack 6); do not narrow it in the request spec, job spec, or presenter spec.
 
 If no target is given, ask which spec files, diff, or PR to attack.
 
@@ -31,6 +31,7 @@ Assume the suite is trying to look thorough. Be hostile to:
 - assertions that recompute the implementation's own literals
 - `have_received` with no distinctive `with`
 - examples whose only failing neighbor, after mutation, lives in another file
+- examples in a request spec, job spec, or presenter spec that assert status, forbidden, or created for a branch on a policy, service, or model
 - specs more complex than the code they cover
 - a second example that fails on the same defect as a sibling
 - an assertion whose expected value is the user-facing sentence or a source literal with no transformation
@@ -93,7 +94,7 @@ After a survivor, look for the mechanism that hid it:
 - request spec repeats a unit spec that already established the error shape
 - production API exists only so a double can be injected
 
-### 5. Look for tests to delete
+### 5. Look for tests to delete or move
 
 Do this for every new or changed example, including ones that failed their mutation. Genuine coverage is not a reason to keep a bad example.
 
@@ -103,18 +104,19 @@ For each example, name the smallest production defect that fails this example an
 - **Copy-locked.** The expected value repeats user-facing wording or a source literal, and editing that text is the only way the example fails.
 - **Setup exceeds the claim.** Factories, stubs, clocks, auth, or records exist to pin a constant, a getter, a one-line map, or a defect a maintainer would not ship by accident.
 - **Hassle.** Keeping it means rework on incidental edits, a second layer that repeats a sibling, or a restatement of library behavior, and no unique product bug is lost.
+- **Wrong layer.** The example is in a request spec, job spec, or presenter spec, and the branch lives on a policy, service, or model (attack 13). Move it to the spec that names that policy, service, or model; if that spec already pins the branch, delete (attack 6); if that spec file is missing, create it with this example. Do not file Hassle because the request spec, job spec, or presenter spec uses HTTP, auth, or Elasticsearch.
 
-The four are the usual shapes. For a shape not listed, use the same test: name the cost of keeping the example and the defect class that disappears. Drop it when the cost wins.
+These are the usual shapes. For a shape not listed, use the same test: name the cost of keeping the example and the defect class that disappears. Drop it when the cost wins.
 
-Cite `path:line`. If the example is the only pin of a real branch, boundary, security check, or reported bug, keep it and narrow the assertion. "Feels redundant" without a sibling that already fails is not a removal.
+Cite `path:line`. If the example is the only pin of a real branch, boundary, security check, or reported bug, keep it and narrow the assertion. If Wrong layer applies, move that pin; do not drop it. "Feels redundant" without a sibling that already fails is not a removal.
 
 ### 6. Apply the smallest honest fix
 
-Apply the change that makes **this** mutation fail in **this** example, without turning the spec into a second implementation. When a removal tell applies, delete the example, or narrow it until the tell is gone. Leave the edits unstaged.
+Apply the change that makes **this** mutation fail in **this** example, without turning the spec into a second implementation. When a removal tell applies, delete the example, narrow it until the tell is gone, or move it to the policy spec, service spec, or model spec that names that policy, service, or model. Wrong layer is move or delete (attack 6), not narrow. Leave the edits unstaged.
 
-Good fixes: stop pre-assigning the field in the example; stub the boundary and return a distinctive value; pick a clock where the zones disagree; assert `with` on the payload that would be wrong; delete the extra example when a sibling already pins the defect; assert status, role, or error class instead of the sentence.
+Good fixes: stop pre-assigning the field in the example; stub the boundary and return a distinctive value; pick a clock where the zones disagree; assert `with` on the payload that would be wrong; delete the extra example when a sibling already pins the defect; assert status, role, or error class instead of the sentence; move a Wrong layer example to that spec.
 
-Bad fixes: add a second mirror assertion; stub until the example is a transcript of the method; keep a dual-layer copy "for confidence"; add setup so a heavy example looks more thorough.
+Bad fixes: add a second mirror assertion; stub until the example is a transcript of the method; keep a dual-layer or Wrong layer copy "for confidence"; add setup so a heavy example looks more thorough.
 
 ## Output Shape
 
@@ -147,7 +149,7 @@ Bad fixes: add a second mirror assertion; stub until the example is a transcript
 
 #### <short title>
 - **Anchor:** `spec/…:line`
-- **Why drop:** redundant | copy-locked | setup exceeds the claim | hassle
+- **Why drop:** redundant | copy-locked | setup exceeds the claim | hassle | wrong layer
 - **Already covered by:** `spec/…:line` or none
 - **Cost:** <what a maintainer pays to keep it>
 - **Lost if deleted:** <defect class, or none>
@@ -168,6 +170,7 @@ Do:
 - delete an example that is redundant, copy-locked, or more expensive to keep than the defect it catches, even when a mutation turns it red
 - allow a test that is a regression for a reported bug to stay, even if inelegant
 - keep the only example that pins a real branch, boundary, or security check; narrow a copy lock instead of dropping that check
+- if Wrong layer applies, move that example to the policy spec, service spec, or model spec that names that policy, service, or model; do not drop it as Hassle
 - prefer `create` over `build_stubbed` when arguing a Rails spec should exercise callbacks, unless persistence is genuinely expensive or blocked
 
 Don't:
@@ -176,7 +179,7 @@ Don't:
 - treat coverage percentage as evidence
 - file "add more tests" without a surviving mutation or a missing negative path you actually tried
 - require a surviving mutation before deleting an example
-- file a removal you cannot anchor to a sibling, a repeated string, a setup block, or library behavior
+- file a removal you cannot anchor to a sibling, a repeated string, a setup block, library behavior, or a Wrong layer tell
 - delete the only pin of a real branch because the assertion is worded awkwardly; change the assertion
 - rewrite the author's sociable-test intent into a mock transcript if a fixture/builder would make the mutation fail
 - count `expect(true).to be(true)`-shaped `have_received` as payload coverage
