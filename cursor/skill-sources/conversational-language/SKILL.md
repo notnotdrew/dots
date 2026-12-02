@@ -94,15 +94,15 @@ Drew's published review comments are usually several rewrites past the agent's d
 
 - State the issue and why it matters. That is usually the whole comment.
 - Don't get bogged down in the details. Go a level or two up and describe the problem simply. Name the symbol when it is the thing; skip the trace of how it happens.
-- Leave the fix to the author. Do not end with an action sentence that tells them what to change.
-- Mention fix direction only when the review truly requires one particular, non-obvious solution. State the constraint or existing primitive plainly (`` `X` already parses this. ``), without turning it into an instruction.
+- The `so …` clause is why it matters, not a patch (`so it can be deleted`, `so this doesn't check that the POST attached it`).
+- Leave the implementation to the author. Do not close with a fix menu, an instruction, or a replacement (`Hook X like Y, or delete`). Mention a particular solution only when the review requires one constraint the author would not see (`` `X` already parses this. ``).
+- Do not paste ledger voice: no `Pre-existing:`, no finding IDs, no quoted assertions, no setup walkthrough.
 - Never dress a suggestion as a question ("What do you think of…?", "Could we…?", "Should we…?", "Would it make sense to…?"). If you know what you would change, the question is a costume. Ask only when you are actually missing the answer ("Is this called before the lock?").
 - Uncertain risk: say what would go wrong, hedged in place (`I think`, `if I'm reading this right`). One concrete fact if the risk is not obvious.
 - Plain beats warm. Do not soften a clear point into something the author has to decode.
 - When a bot or another reviewer already posted the point, own the confirmation in one sentence. Do not retell their finding, name the bot unless it helps, ask what they think, or suggest the fix. Coverage notes Drew cannot defend stay out.
 - When an agent found something Drew would not have found himself, credit is one short clause (`Cursor spotted the same issue in another class:`), then the finding in a blockquote or a couple of lines, then any hedge as its own spoken sentence (`So that might be out of scope.`). Do not add that he would not have found it. If he verified it, fold that into the same clause. Never narrate the analysis in his voice as though he traced it. Bullets are fine when there are several peers; they are not required.
 - Two points in one comment go on separate blank-separated lines.
-- Do not spell out the full replacement unless it is not obvious.
 
 **Author replies** (answering reviewers on your own PR):
 
@@ -173,6 +173,14 @@ A body is optional. Two short sentences that stop are better than a wrapped moti
 **Reviewer, issue plus why:**
 
 > These CK calls go out before we raise `UnchangedPublishError`, so an unchanged publish still mutates CK and nothing rolls it back.
+
+**Reviewer, unused code:**
+
+> This method isn't called, so it can be deleted.
+
+**Reviewer, a weak assertion:**
+
+> The lesson already has a reading, so expecting it not to be nil doesn't check that the POST attached it.
 
 **Reviewer, a real question:**
 
@@ -259,6 +267,18 @@ That is: "These CK calls run before the `UnchangedPublishError` check, so an unc
 > `publish` calls `ck.update` on line 40, then `ck.touch` on line 44, then raises `UnchangedPublishError` on line 51 when the checksum matches. Neither call is inside a transaction, and `CkClient#update` posts immediately, so the rollback in `ensure` never reaches them.
 
 A level up, that is the issue-plus-why example above.
+
+**Not this (ledger Why):**
+
+> Pre-existing: `validate_manual_change` has no caller, so the new `policy_scope` and `authorize :show?` never run on chapter update.
+
+That is: "This method isn't called, so it can be deleted."
+
+**Not this (quotes the expectation):**
+
+> These POST examples create `lesson` on the request site, so the factory already builds a reading. `expect(lesson.reload.reading).not_to be_nil` doesn't prove the POST created a reading on the target chapter.
+
+That is: "The lesson already has a reading, so expecting it not to be nil doesn't check that the POST attached it."
 
 **Not this (dressed-up, not plain):**
 

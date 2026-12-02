@@ -33,6 +33,9 @@ Start from retained, current-epoch findings in the published ledger and
 - not pure taste, restatement of the PR description, or a coverage note Drew
   cannot defend.
 
+Do not paste the ledger `Scenario`, `Why`, or `Fix` into a comment. Select the
+finding, then comment on the issue you would say out loud.
+
 Drop candidates that duplicate an existing open review comment on the same
 anchor with the same claim. Prefer fewer comments.
 
@@ -41,6 +44,12 @@ show a caller that can reach that state. A method body, or a command that
 feeds the method that state by hand, is not enough. If the only caller filters
 that state out, or nothing calls that caller, the comment is describing a path
 the application does not take.
+
+The same bar applies to input shape. Do not post that a narrower lookup now
+rejects a previously accepted value unless evidence shows a live client or
+in-repo caller sending that value. Specs and serializers that only emit the
+remaining shape mean it is not a thing. That the API would still accept the
+old value is not a caller.
 
 ## Per-Comment Pipeline
 
@@ -70,16 +79,15 @@ CommentVerifyResult:
   Verdict: confirmed | rejected | uncertain
   PreExisting: yes | no | unknown
   Evidence: <one or two short factual lines, including command output summary when code was run>
-  DraftClaim: <one plain sentence of the verified claim, or empty when rejected>
+  DraftClaim: <one spoken sentence of the issue the author should hear, or empty when rejected. Not the ledger Claim, Why, or Fix.>
 ```
 
 Drop `rejected` and `uncertain` candidates before rewriting. Keep only
 `confirmed`.
 
-Pre-existing confirmed issues may still be posted when they are worth making,
-but they must be flagged as pre-existing in the final comment body. Prefer
-wording such as `Pre-existing:` as the lead. Do not imply the PR introduced
-them.
+Pre-existing confirmed issues may still be posted when they are worth making.
+Do not imply the PR introduced them. Do not lead with `Pre-existing:` or any
+other ledger label.
 
 ### 2. Comment readability
 
@@ -87,15 +95,11 @@ Launch one fresh readability agent per confirmed candidate, all in one
 concurrent batch. Each sees only its own comment's `DraftClaim`,
 `PreExisting`, `Anchor`, and `Evidence`, not the verifier's chain of thought or
 other comments. It loads `conversational-language` (reviewer-comment rules) and
-rewrites for humans:
+rewrites `DraftClaim` to that voice:
 
-- plain, simple, clear;
-- factual statements with minimal color;
-- short; state the problem and why it matters, then stop;
-- do not add an action sentence or prescribe the fix by default. Include fix
-  direction only when the review requires a particular, non-obvious solution;
-- ask a question only for genuine uncertainty;
-- code identifiers in backticks;
+- do not paste ledger `Scenario` / `Why` / `Fix`;
+- when `PreExisting` is yes, do not imply the PR introduced the issue, and do
+  not lead with `Pre-existing:`;
 - no process narration, no finding IDs, no PERFECT labels, no "AI noted".
 
 It returns only:
