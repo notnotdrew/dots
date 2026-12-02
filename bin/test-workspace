@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Fixture tests for workspace: join args after /workspace, start the skill
+# with no args, and alias ws to workspace.
+set -euo pipefail
+
+SCRIPT_DIR="$(CDPATH= cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORKSPACE="${SCRIPT_DIR}/workspace"
+ZSHRC="$(CDPATH= cd "${SCRIPT_DIR}/.." && pwd)/zshrc"
+failures=0
+
+assert_eq() {
+  local name=$1 expected=$2 actual=$3
+  if [[ "$actual" == "$expected" ]]; then
+    printf 'ok  %s\n' "$name"
+  else
+    printf 'not ok  %s\nexpected:\n%s\nactual:\n%s\n' "$name" "$expected" "$actual"
+    failures=1
+  fi
+}
+
+tmpdir="$(CDPATH= cd "$(mktemp -d "${TMPDIR:-/tmp}/test-workspace.XXXXXX")" && pwd -P)"
+trap 'rm -rf "$tmpdir"' EXIT
+
+bin="$tmpdir/bin"
+prompt_file="$tmpdir/prompt"
+mkdir -p "$bin"
+
+cat >"$bin/agent" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "\$1" >"$prompt_file"
+EOF
+chmod +x "$bin/agent"
+
+run_workspace() {
+  : >"$prompt_file"
+  PATH="$bin:${PATH}" "$WORKSPACE" "$@"
+}
+
+skill=/workspace
+# Spaced remainder so sc/pc-style quoting would wrap it. Distinctive 137 so a
+# prompt baked from the plan's acceptance line does not satisfy this example.
+join_args=(to /ship feature x 137)
+run_workspace "${join_args[@]}"
+assert_eq 'joins args after /workspace' \
+  "$skill ${join_args[*]}" \
+  "$(cat "$prompt_file")"
+
+run_workspace
+assert_eq 'no args starts the skill' \
+  "$skill" \
+  "$(cat "$prompt_file")"
+
+assert_eq 'ws aliases to workspace' \
+  'alias ws=workspace' \
+  "$(grep -E '^alias ws=' "$ZSHRC")"
+
+if [[ "$failures" -ne 0 ]]; then
+  exit 1
+fi
+printf 'all tests passed\n'
