@@ -107,7 +107,7 @@ After every planned commit is complete:
 2. Run the combined relevant test suite and lint checks.
 3. Confirm the acceptance criteria hold and that no non-goal was smuggled in.
 4. Push the branch.
-5. Open one draft PR using the repository template as the body skeleton.
+5. Open one draft PR with `gh pr create --draft --assignee @me`, using the repository template as the body skeleton.
 
 Keep every template heading and checkbox line. Check only the matching type. Do not add sections the template does not have (`Summary`, `Test plan`, verification checklists) even when another instruction uses that shape.
 
