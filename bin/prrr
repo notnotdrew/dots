@@ -20,14 +20,14 @@
 #   enter    start the review (+ rows) or browse artifacts (local rows)
 #   ctrl-n   start/re-run a review for the highlighted row, or for a typed
 #            PR number or URL when nothing matches
-#   alt-q    start a quick review for the highlighted row, or for a typed
+#   ctrl-q   start a quick review for the highlighted row, or for a typed
 #            PR number or URL when nothing matches
 #
 # Artifact picker:
 #   enter  open in vim
 #   tab    open Cursor agent (ask mode) ready to discuss the file
 #   space  re-run the PR review (standard)
-#   alt-q  quick re-review
+#   ctrl-q quick re-review
 #   ctrl-d deep review with --full-rebuild (same-head needs a forced epoch)
 #   ctrl-r resume the most recent agent session for this PR
 #
@@ -885,7 +885,7 @@ pick_home() {
 
   header="$(
     printf '%s\n%s' \
-      "enter: open  ·  ctrl-n: start or re-run a review  ·  alt-q: quick review  ·  esc: quit" \
+      "enter: open  ·  ctrl-n: start or re-run a review  ·  ctrl-q: quick review  ·  esc: quit" \
       "+ ${new_count} new  ·  * ${awaiting_count} awaiting your review  ·  ${local_count} local"
   )"
 
@@ -897,7 +897,7 @@ pick_home() {
       --header="$header" \
       --no-multi \
       --print-query \
-      --expect=ctrl-n,alt-q
+      --expect=ctrl-n,ctrl-q
   )" || status=$?
 
   # fzf: 0 selected, 1 no match, 2 error, 130 aborted.
@@ -924,13 +924,13 @@ pick_home() {
     return 0
   fi
 
-  if [[ "$key" == alt-q ]]; then
+  if [[ "$key" == ctrl-q ]]; then
     if [[ -n "$selection" ]]; then
       start_review_from_row "$selection" quick
     elif [[ -n "$query" ]]; then
       start_review_from_ref "$query" quick
     else
-      die "alt-q needs a highlighted row, or a typed PR number or URL"
+      die "ctrl-q needs a highlighted row, or a typed PR number or URL"
     fi
     return 0
   fi
@@ -1141,15 +1141,15 @@ pick_artifact() {
   artifact_lines="$(list_artifacts "$review_dir")"
   [[ -n "$artifact_lines" ]] || die "no artifacts in ${review_dir}"
 
-  # enter → vim; tab → discuss; space → re-review; alt-q → quick; ctrl-d → deep; ctrl-r → resume
+  # enter → vim; tab → discuss; space → re-review; ctrl-q → quick; ctrl-d → deep; ctrl-r → resume
   result="$(
     printf '%s\n' "$artifact_lines" | fzf \
       --delimiter=$'\t' \
       --with-nth=1 \
       --prompt='artifact> ' \
-      --header="enter: vim  |  tab: discuss  |  ctrl-r: resume agent  |  space: re-review  |  alt-q: quick review  |  ctrl-d: deep review (full rebuild)  |  ${review_dir#"${ARTIFACTS_ROOT}/"}" \
+      --header="enter: vim  |  tab: discuss  |  ctrl-r: resume agent  |  space: re-review  |  ctrl-q: quick review  |  ctrl-d: deep review (full rebuild)  |  ${review_dir#"${ARTIFACTS_ROOT}/"}" \
       --no-multi \
-      --expect=tab,space,ctrl-r,ctrl-d,alt-q \
+      --expect=tab,space,ctrl-r,ctrl-d,ctrl-q \
       --bind 'enter:become(vim {2})' \
       || true
   )"
@@ -1165,7 +1165,7 @@ pick_artifact() {
       rerun_review "$review_dir" deep
       return 0
       ;;
-    alt-q)
+    ctrl-q)
       rerun_review "$review_dir" quick
       return 0
       ;;

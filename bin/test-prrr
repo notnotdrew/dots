@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fixture tests for `prrr start --requested`: start only a PR with no local
 # review yet, leave an in-flight review alone, and leave a local series alone
-# even when the head has moved. Quick mode is checked by sourcing prrr: alt-q
+# even when the head has moved. Quick mode is checked by sourcing prrr: ctrl-q
 # wiring, and --mode quick on the pane command without --full-rebuild.
 set -euo pipefail
 
@@ -573,10 +573,10 @@ fi
 home_fn="$(fn_body pick_home)"
 artifact_fn="$(fn_body pick_artifact)"
 
-assert_contains 'home expect binds alt-q' '--expect=ctrl-n,alt-q' "$home_fn"
-assert_contains 'alt-q starts the highlighted row quick' \
+assert_contains 'home expect binds ctrl-q' '--expect=ctrl-n,ctrl-q' "$home_fn"
+assert_contains 'ctrl-q starts the highlighted row quick' \
   'start_review_from_row "$selection" quick' "$home_fn"
-assert_contains 'alt-q starts a typed ref quick' \
+assert_contains 'ctrl-q starts a typed ref quick' \
   'start_review_from_ref "$query" quick' "$home_fn"
 assert_eq 'space reruns standard' \
   'rerun_review "$review_dir"' \
@@ -584,11 +584,11 @@ assert_eq 'space reruns standard' \
 assert_eq 'ctrl-d reruns deep' \
   'rerun_review "$review_dir" deep' \
   "$(case_arm_call "$artifact_fn" ctrl-d)"
-assert_eq 'alt-q reruns quick' \
+assert_eq 'ctrl-q reruns quick' \
   'rerun_review "$review_dir" quick' \
-  "$(case_arm_call "$artifact_fn" alt-q)"
-assert_contains 'artifact expect binds alt-q' \
-  '--expect=tab,space,ctrl-r,ctrl-d,alt-q' "$artifact_fn"
+  "$(case_arm_call "$artifact_fn" ctrl-q)"
+assert_contains 'artifact expect binds ctrl-q' \
+  '--expect=tab,space,ctrl-r,ctrl-d,ctrl-q' "$artifact_fn"
 
 if [[ "$failures" -ne 0 ]]; then
   exit 1
