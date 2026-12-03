@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Clean filter for cursor/cli-config.json.
 # Strips Cursor-managed cache / ephemeral fields so they are not committed.
+# Last-used model is session state: the CLI rewrites it without a models
+# command, so it must not ride along with real settings.
 set -euo pipefail
 
 command -v jq >/dev/null 2>&1 || {
@@ -20,7 +22,13 @@ jq --arg ephemeral_path_pattern "$ephemeral_path_pattern" '
     .serverConfigCache,
     .authInfo,
     .runEverythingSettingsPromptStreak,
-    .runEverythingSettingsPromptCooldownUntilMs
+    .runEverythingSettingsPromptCooldownUntilMs,
+    .model,
+    .selectedModel,
+    .modelSelectionHistory,
+    .modelParameters,
+    .maxMode,
+    .hasChangedDefaultModel
   )
   | if (.permissions.allow | type) == "array" then
       .permissions.allow |= map(

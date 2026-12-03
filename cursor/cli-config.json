@@ -110,65 +110,6 @@
     "command": "~/.cursor/statusline.sh",
     "padding": 2
   },
-  "model": {
-    "modelId": "auto-smart",
-    "displayModelId": "auto-smart",
-    "displayName": "Auto Balance",
-    "displayNameShort": "Auto Balance",
-    "aliases": [],
-    "maxMode": false
-  },
-  "hasChangedDefaultModel": true,
-  "modelParameters": {
-    "auto-smart": [
-      {
-        "id": "optimize_for",
-        "value": "balanced"
-      }
-    ],
-    "gpt-5.6-sol": [
-      {
-        "id": "context",
-        "value": "272k"
-      },
-      {
-        "id": "reasoning",
-        "value": "medium"
-      },
-      {
-        "id": "fast",
-        "value": "false"
-      }
-    ],
-    "gpt-5.6-terra": [
-      {
-        "id": "context",
-        "value": "272k"
-      },
-      {
-        "id": "reasoning",
-        "value": "medium"
-      },
-      {
-        "id": "fast",
-        "value": "false"
-      }
-    ]
-  },
-  "selectedModel": {
-    "modelId": "auto-smart",
-    "parameters": [
-      {
-        "id": "optimize_for",
-        "value": "balanced"
-      }
-    ]
-  },
-  "modelSelectionHistory": [
-    "auto-smart",
-    "gpt-5.6-sol",
-    "gpt-5.6-terra"
-  ],
   "exploreSubagentModel": "default",
   "network": {
     "useHttp1ForAgent": false
