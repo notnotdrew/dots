@@ -1107,6 +1107,7 @@ open_draft_pr() {
   pr_out=$(
     cd "$worktree_path" || exit 1
     "$GH_BIN" pr create --draft \
+      --assignee @me \
       --base "$IMPLEMENT_BASE_BRANCH" \
       --title "$title" \
       --body-file "$body_file"

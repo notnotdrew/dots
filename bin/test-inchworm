@@ -874,7 +874,7 @@ assert_no_gh_pr_create() {
   return 0
 }
 
-# Assert mock gh saw `pr create` with `--draft` and the named `--base`.
+# Assert mock gh saw `pr create` with `--draft`, `--assignee @me`, and the named `--base`.
 assert_gh_pr_create_draft_base() {
   log=$1
   base=$2
@@ -885,13 +885,16 @@ assert_gh_pr_create_draft_base() {
   if ! grep -E '(^|[[:space:]])--draft([[:space:]]|$)' "$log" >/dev/null 2>&1; then
     return 1
   fi
+  if ! grep -E '(^|[[:space:]])--assignee[[:space:]]+@me([[:space:]]|$)' "$log" >/dev/null 2>&1; then
+    return 1
+  fi
   if ! grep -E "(^|[[:space:]])--base[[:space:]]+${base}([[:space:]]|\$)" "$log" >/dev/null 2>&1; then
     return 1
   fi
   return 0
 }
 
-# Assert mock gh saw `pr create` with `--draft` and `--base main`.
+# Assert mock gh saw `pr create` with `--draft`, `--assignee @me`, and `--base main`.
 assert_gh_pr_create_draft() {
   assert_gh_pr_create_draft_base "$1" main
 }

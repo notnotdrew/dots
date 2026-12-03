@@ -34,7 +34,7 @@ publishes the draft itself.
 4. The shell commits leftover edits (never `.inchworm/`), rewrites a commit
    message that names the runner, and defers when that rewrite cannot produce a
    clean history or the branch has no commits.
-5. The shell appends the footer, pushes, and opens the draft with `gh pr create`.
+5. The shell appends the footer, pushes, and opens the draft with `gh pr create --draft --assignee @me`.
    It sets `state.active_draft_pr`, marks the find `in_pr`, runs one Standard
    review, runs one fixer only for a verified blocker, pings, and removes the
    checkout with `wt remove --no-delete-branch`.

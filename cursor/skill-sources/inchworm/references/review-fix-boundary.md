@@ -4,7 +4,7 @@ Live and fixture success share this path. The implementer has already committed
 and stopped. The shell opens the draft, then reviews, optionally fixes, pings,
 and removes the checkout. See [implement-boundary](implement-boundary.md).
 
-After a successful draft PR (`gh pr create --draft`, `active_draft_pr` set, find `in_pr`), the coordinator continues:
+After a successful draft PR (`gh pr create --draft --assignee @me`, `active_draft_pr` set, find `in_pr`), the coordinator continues:
 
 1. **Review** — full Standard `pr-review` once (see [reviewer-prompt](reviewer-prompt.md))
 2. **Map blocking** — Class: blocking + Disposition: verified only

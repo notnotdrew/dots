@@ -48,7 +48,7 @@ On an eligible `inchworm run`:
 8. If selected: create a **Worktrunk** checkout on branch `<branch_prefix>/<slug>-<YYYYMMDD>` based on the freshly fetched trunk
 9. Run a fresh thin-check. The short prompt writes `.inchworm/plan.md` or `not_thin`. It does not follow `simple-plans`. `not_thin` marks the find `too_large` and does not launch the implementer.
 10. Run a fresh implementer. It implements the plan, commits, writes the PR title and body files, and stops.
-11. The shell pushes, opens the draft (`gh pr create --draft`) with the footer already in the body, sets `state.active_draft_pr`, marks the find `in_pr`, runs one Standard `pr-review`, runs one fixer only for a verified blocker, pings, then `wt remove --no-delete-branch` the checkout (keep the branch).
+11. The shell pushes, opens the draft (`gh pr create --draft --assignee @me`) with the footer already in the body, sets `state.active_draft_pr`, marks the find `in_pr`, runs one Standard `pr-review`, runs one fixer only for a verified blocker, pings, then `wt remove --no-delete-branch` the checkout (keep the branch).
 12. On failure: the same process does not pick a second find. Clear progress, do not stamp the day, alert the human, and clean up the checkout. A later tick may pick again. A `not_thin` plan marks the find `too_large` and also leaves the day unstamped; an implementer failure is `deferred` and opens no PR.
 
 Never pass `--yolo`, `--force`, or `--trust` to any agent. Only the implement branch is ever force-pushed, and only with `--force-with-lease` — never `develop` or `main`. No auto-ready / merge.
