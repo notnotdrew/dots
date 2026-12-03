@@ -53,7 +53,7 @@ Direct invocation works the same way: supply the draft and return only the rewri
 7. **Named category, not a scale.** Yes/no, pass/fail, flag/skip, or a closed label set. A 1-10, a percent, "somewhat", or "high/medium/low" without a check per label is a fork per tick. If more than two states are load-bearing, name each label and the check that puts a case in it. Rank by order ("A before B") or pairwise, not by scoring then sorting. A number that is already a bound (`p95 < 200ms`) stays: the judgment is met or not.
 8. **Say the act.** Prefer the positive form. A ban earns its keep when the miss is doing a named thing.
 9. **One obligation per sentence.** An "and" that can be half-met is two rules. Split them.
-10. **Escape named unknowns.** When the input cannot support the act, say what to do (ask, skip, return null). Silence here is fabrication later.
+10. **Escape named unknowns.** When a named act needs a fact that may be absent, say ask, skip, or return. Silence on that fact is fabrication later. Do not invent a default for cases the draft or the repo did not name.
 11. **Examples close leftover forks.** Add a boundary example only when a remaining sentence still has two valid readings. Do not add examples as decoration.
 
 ## Judgment
@@ -90,7 +90,7 @@ Mark the top 3 gaps before rewriting.
 - [ ] Quantifiers without scope: some, several, a few, as many as possible, etc.
 - [ ] Scales: 1-5, 1-10, percent, stars, high/medium/low, severity without a check per label
 - [ ] Degrees: somewhat, fairly, relatively, partial, confidence score
-- [ ] No act when the input is missing a named fact
+- [ ] No ask, skip, or return when a named act needs a fact that may be absent, or a default invented for cases the draft or the repo did not name
 - [ ] A rule that still has two readings and no boundary example
 
 ## Rewriting Workflow
@@ -121,7 +121,7 @@ Default rule sentence: **If \<condition\>, do \<act\>. If \<missing fact\>, \<es
 
 ### Phase 4: Close leftover forks
 
-If two agents could still take different next acts, add the smallest closer: a bound, a named condition, or one boundary example. Stop when another closer would only restate.
+If two agents could still take different next acts, add the smallest closer from the draft or the repo: a bound, a named condition, or one boundary example. Do not invent a default for cases the draft or the repo did not name. Stop when another closer would only restate.
 
 ### Phase 5: Validation
 
