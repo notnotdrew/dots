@@ -794,6 +794,8 @@ test_init_creates_files_registry_and_gitignore() {
     problems="${problems}missing guide.md"$'\n'
   elif ! grep -F -q -- 'Look for production fallout from this repo'"'"'s own recent trunk commits.' "$repo_dir/fallout/guide.md"; then
     problems="${problems}guide.md missing the fallout sentence"$'\n'
+  elif ! grep -F -q -- 'Follow pup-cli, honeybadger-cli, and linear-cli' "$repo_dir/fallout/guide.md"; then
+    problems="${problems}guide.md missing linear-cli"$'\n'
   fi
 
   if [[ ! -f "$repo_dir/fallout/log.md" ]]; then
@@ -1619,8 +1621,8 @@ test_run_quiet_note_stamps_the_slot_without_herdr() {
     if ! grep -F -q -- "$note" "$agent_record/arg-1-1"; then
       problems="${problems}prompt missing the slot note path"$'\n'
     fi
-    if ! grep -F -q -- "Follow pup-cli and honeybadger-cli." "$agent_record/arg-1-1"; then
-      problems="${problems}prompt missing pup and honeybadger"$'\n'
+    if ! grep -F -q -- "Follow pup-cli, honeybadger-cli, and linear-cli." "$agent_record/arg-1-1"; then
+      problems="${problems}prompt missing pup, honeybadger, and linear"$'\n'
     fi
     if ! grep -F -q -- "It must not open a workspace." "$agent_record/arg-1-1"; then
       problems="${problems}prompt missing the workspace sentence"$'\n'
@@ -1845,8 +1847,11 @@ test_run_suspicious_note_opens_diagnosis_workspace() {
   if ! grep -F -q -- "/diagnose /delegate" "$herdr_log"; then
     problems="${problems}diagnose prompt was not sent"$'\n'
   fi
-  if ! grep -F -q -- "There is no Linear ticket." "$herdr_log"; then
-    problems="${problems}diagnose prompt does not say there is no Linear ticket"$'\n'
+  if ! grep -F -q -- "Fetch the Linear issue if the note names one" "$herdr_log"; then
+    problems="${problems}diagnose prompt does not fetch a named Linear issue"$'\n'
+  fi
+  if ! grep -F -q -- "linear-cli for evidence" "$herdr_log"; then
+    problems="${problems}diagnose prompt missing linear-cli"$'\n'
   fi
   if ! grep -F -q -- "bat --paging=never -- fallout/notes/261203-am.md" "$herdr_log"; then
     problems="${problems}did not show the note with bat"$'\n'
@@ -2037,6 +2042,8 @@ signals:
   datadog_rum:
     - screensteps-admin-center
   honeybadger: true
+  linear_teams:
+    - PRO
 YAML
   use_query_stub "$log"
   use_agent_mock "$agent_record"
@@ -2048,6 +2055,8 @@ datadog_services:
 datadog_rum:
   screensteps-admin-center: 0
 honeybadger_faults: 0
+linear_teams:
+  PRO: 0
 YAML
 )
 
@@ -2130,6 +2139,127 @@ YAML
 
   if [[ -n "$problems" ]]; then
     fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_linear_team_count_launches_the_mapper() {
+  local test_name="a positive Linear team count launches the mapper"
+  local config_dir="$TEST_ROOT/run-linear-config"
+  local repo_dir="$TEST_ROOT/run-linear-repo"
+  local log="$TEST_ROOT/run-linear-log"
+  local out_file="$TEST_ROOT/run-linear-out.txt"
+  local agent_record="$TEST_ROOT/run-linear-record"
+  local status problems=""
+
+  reset_run_env
+  prepare_registered_repo "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  cat >"$repo_dir/fallout/config.yml" <<'YAML'
+version: 1
+trunk: ""
+signals:
+  datadog_services: []
+  datadog_rum: []
+  honeybadger: false
+  linear_teams:
+    - PRO
+YAML
+  use_query_stub "$log"
+  use_agent_mock "$agent_record"
+  RUN_QUERY_SNAPSHOT_BODY=$(cat <<'YAML'
+version: 1
+datadog_services: {}
+datadog_rum: {}
+honeybadger_faults: 0
+linear_teams:
+  PRO: 4
+  OPE: 2
+YAML
+)
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$(path_count_in_log "$log" "$repo_dir")" != "1" ]]; then
+    problems="${problems}expected one query, got $(path_count_in_log "$log" "$repo_dir")"$'\n'
+  fi
+  if [[ "$(agent_invocation_count "$agent_record")" != "1" ]]; then
+    problems="${problems}expected the mapper once, got $(agent_invocation_count "$agent_record")"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_query_snapshot_groups_linear_by_team() {
+  local test_name="the query snapshot groups Linear issues by team"
+  local repo_dir="$TEST_ROOT/query-linear-repo"
+  local snapshot="$TEST_ROOT/query-linear-snapshot.yml"
+  local pup="$TEST_ROOT/fake-pup"
+  local hb="$TEST_ROOT/fake-hb"
+  local linear="$TEST_ROOT/fake-linear"
+  local linear_log="$TEST_ROOT/fake-linear.log"
+  local created_after status problems=""
+
+  mkdir -p "$repo_dir/fallout"
+  cat >"$pup" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' '[]'
+exit 0
+EOF
+  cat >"$hb" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' '[]'
+exit 0
+EOF
+  cat >"$linear" <<EOF
+#!/usr/bin/env bash
+printf '%s\\n' "\$*" >>"$linear_log"
+if [[ "\$1 \$2" == "issue query" ]]; then
+  cat <<'JSON'
+[{"identifier":"PRO-1","team":{"key":"PRO"}},{"identifier":"PRO-2","team":{"key":"PRO"}},{"identifier":"OPE-1","team":{"key":"OPE"}}]
+JSON
+  exit 0
+fi
+exit 1
+EOF
+  chmod +x "$pup" "$hb" "$linear"
+
+  created_after=$(mise exec -- ruby -rdate -e 'print (Date.today - 14).strftime("%Y-%m-%d")')
+  unset HONEYBADGER_PROJECT_ID
+  FALLOUT_PUP=$pup FALLOUT_HB=$hb FALLOUT_LINEAR=$linear \
+    mise exec -- ruby "$DOTS/bin/lib/fallout_query.rb" "$repo_dir" "$snapshot"
+  status=$?
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}expected exit 0, got $status"$'\n'
+  fi
+  if ! yaml_expect "$snapshot" "linear_teams.PRO=int:2"; then
+    problems="${problems}expected PRO count 2"$'\n'
+  fi
+  if ! yaml_expect "$snapshot" "linear_teams.OPE=int:1"; then
+    problems="${problems}expected OPE count 1"$'\n'
+  fi
+  if ! grep -F -q -- '--all-teams' "$linear_log"; then
+    problems="${problems}linear was not called with --all-teams"$'\n'
+  fi
+  if ! grep -F -q -- "--created-after ${created_after}" "$linear_log"; then
+    problems="${problems}linear was not called with --created-after ${created_after}"$'\n'
+  fi
+  if ! grep -F -q -- '--no-input' "$linear_log"; then
+    problems="${problems}linear was not called with --no-input"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "snapshot:" "$(cat "$snapshot" 2>/dev/null || true)" "linear log:" "$(cat "$linear_log" 2>/dev/null || true)"
     return
   fi
   pass "$test_name"
@@ -2403,6 +2533,9 @@ test_docs_launchagent() {
   if ! grep -Fq 'weekdays from 10:00–11:30 and 14:00–15:30' "$DOCS_FILE"; then
     problems="${problems}docs must mention the weekday slots"$'\n'
   fi
+  if ! grep -Fq 'Linear issues created in the last 14 days' "$DOCS_FILE"; then
+    problems="${problems}docs must mention Linear in the query pass"$'\n'
+  fi
 
   if [[ -n "$problems" ]]; then
     fail "$test_name" "$problems"
@@ -2448,6 +2581,8 @@ run_test test_run_suspicious_herdr_failure_retries_workspace_not_scan
 run_test test_run_empty_author_log_skips_query_and_agent
 run_test test_run_signals_zero_counts_skip_the_agent
 run_test test_run_signals_positive_count_launches_the_mapper
+run_test test_run_linear_team_count_launches_the_mapper
+run_test test_query_snapshot_groups_linear_by_team
 run_test test_run_two_unstamped_repos_share_one_query
 run_test test_launchd_template_is_weekday_slots
 run_test test_launchd_setup_installs_runner

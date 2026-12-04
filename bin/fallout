@@ -87,11 +87,11 @@ write_guide() {
 
 Look for production fallout from this repo's own recent trunk commits.
 
-The coordinator already fetched those commits and ran a shared query snapshot. This agent maps the snapshot to this repo. The repo guide names Datadog services, RUM applications, and whether Honeybadger exists.
+The coordinator already fetched those commits and ran a shared query snapshot. This agent maps the snapshot to this repo. The repo guide names Datadog services, RUM applications, Linear teams, and whether Honeybadger exists.
 
 Commits: the last 14 days on origin/<trunk>, by the local git user.name and user.email. Skip merge noise that is not this author's.
 
-Follow pup-cli and honeybadger-cli for a closer look on a candidate. Production only. Read-only. Do not resolve, ignore, or comment.
+Follow pup-cli, honeybadger-cli, and linear-cli for a closer look on a candidate. Production only. Read-only. Do not resolve, ignore, or comment.
 
 Read log.md first. That is the running memory of signals already seen.
 
@@ -100,7 +100,7 @@ A signal is fallout only when it is new or newly worse, and it maps to those com
 Write log.md. Write the slot note. The note opens with the word quiet or the word suspicious.
 
 quiet: what was rechecked, what is still watched, why nothing new is fallout.
-suspicious: the claim, the Honeybadger fault or Datadog query, the commits, and why it maps.
+suspicious: the claim, the Honeybadger fault, Datadog query, or Linear issue, the commits, and why it maps.
 
 Do not edit the app, commit, or open a pull request.
 Do not open a workspace. The coordinator does that after a suspicious note.
@@ -480,7 +480,7 @@ It must not edit or commit application files.
 It must not open a pull request.
 It must not open a workspace.
 
-Follow pup-cli and honeybadger-cli.
+Follow pup-cli, honeybadger-cli, and linear-cli.
 EOF
 }
 
@@ -491,11 +491,11 @@ diagnose_prompt() {
   cat <<EOF
 /diagnose /delegate
 
-There is no Linear ticket. The report is the fallout claim in ${note}.
+The report is the fallout claim in ${note}.
 Read that note and ${log}. The suspected commits are named there.
 
-Follow diagnose. Skip the Linear fetch. Pin the report from the note.
-Use pup-cli and honeybadger-cli for evidence. Discuss with Drew. Then stop.
+Follow diagnose. Fetch the Linear issue if the note names one; otherwise skip the Linear fetch and pin the report from the note.
+Use pup-cli, honeybadger-cli, and linear-cli for evidence. Discuss with Drew. Then stop.
 EOF
 }
 

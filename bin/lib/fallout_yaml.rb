@@ -389,6 +389,9 @@ def snapshot_is_candidate?(repo_data, snapshot)
   listed_names(signals, "datadog_rum").each do |name|
     return true if grouped_count(snapshot, "datadog_rum", name).positive?
   end
+  listed_names(signals, "linear_teams").each do |name|
+    return true if grouped_count(snapshot, "linear_teams", name).positive?
+  end
   if honeybadger_enabled?(signals)
     return true if integer_count(
       snapshot.is_a?(Hash) ? (snapshot["honeybadger_faults"] || snapshot[:honeybadger_faults]) : 0

@@ -7,6 +7,7 @@
 # repo_path is the first eligible checkout (tests snapshot progress_pid there).
 # The snapshot is org-wide, not filtered to that repo.
 
+require "date"
 require "json"
 require "open3"
 require "yaml"
@@ -182,6 +183,59 @@ def honeybadger_faults(hb)
   end
 end
 
+def issues_from(payload)
+  case payload
+  when Array
+    payload
+  when Hash
+    list = payload["issues"] || payload["nodes"] || payload["data"]
+    list.is_a?(Array) ? list : []
+  else
+    []
+  end
+end
+
+def team_key(issue)
+  return "" unless issue.is_a?(Hash)
+
+  team = issue["team"]
+  case team
+  when String
+    team
+  when Hash
+    (team["key"] || team["name"]).to_s
+  else
+    ""
+  end
+end
+
+def linear_team_counts(linear)
+  created_after = (Date.today - 14).strftime("%Y-%m-%d")
+  payload = parse_json(
+    run!(
+      linear, "issue", "query",
+      "--all-teams",
+      "--state", "triage",
+      "--state", "backlog",
+      "--state", "unstarted",
+      "--state", "started",
+      "--created-after", created_after,
+      "--limit", "all",
+      "--json",
+      "--no-input"
+    ),
+    "linear issue query"
+  )
+  counts = {}
+  issues_from(payload).each do |issue|
+    key = team_key(issue)
+    next if key.empty?
+
+    counts[key] = integer_count(counts[key]) + 1
+  end
+  counts
+end
+
 repo_path = ARGV.fetch(0)
 snapshot_path = ARGV.fetch(1)
 die "repo path is required" if repo_path.to_s.empty?
@@ -189,12 +243,14 @@ die "snapshot path is required" if snapshot_path.to_s.empty?
 
 pup = ENV.fetch("FALLOUT_PUP", "pup")
 hb = ENV.fetch("FALLOUT_HB", "hb")
+linear = ENV.fetch("FALLOUT_LINEAR", "linear")
 
 snapshot = {
   "version" => 1,
   "datadog_services" => pup_aggregate(pup, "logs", "env:production status:error", "service"),
   "datadog_rum" => optional_rum_counts(pup),
-  "honeybadger_faults" => honeybadger_faults(hb)
+  "honeybadger_faults" => honeybadger_faults(hb),
+  "linear_teams" => linear_team_counts(linear)
 }
 
 FileUtils.mkdir_p(File.dirname(snapshot_path))
