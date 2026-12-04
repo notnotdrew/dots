@@ -62,6 +62,8 @@ projects/*/*
 # Non-portable / machine-local (dots sync)
 projects/
 plugins/cache/
+plugins/local/
+plugins/marketplaces/
 chats/
 extensions/
 ai-tracking/

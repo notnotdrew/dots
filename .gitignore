@@ -11,6 +11,7 @@ cdx-artifacts/*
 !cdx-artifacts/.keep
 codex/*.sqlite*
 codex/auth.json
+codex/*.lock
 codex/cache/
 codex/history*
 codex/installation_id
