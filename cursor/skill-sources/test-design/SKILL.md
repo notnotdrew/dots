@@ -202,7 +202,7 @@ Don't:
 - `tdd` — the catchable-defect check that prevents these anti-patterns at write time
 - `tdd-plan` — the Test Cycle Validity rule that prevents them at plan time
 - `review-code` — broader change review, which backstops mirror tests that slip through
-- `attack-tests` — mutate production, fix named examples that stay green, and delete or trim examples that are redundant, copy-locked, or more expensive than the defect they catch. Leaves the edits unstaged. Use when the ask is coverage theater or which tests to remove, not a Farley score
+- `mutation-tests` — mutate production, fix named examples that stay green, and delete or trim examples that are redundant, copy-locked, or more expensive than the defect they catch. Leaves the edits unstaged. Use when the ask is coverage theater or which tests to remove, not a Farley score
 
 Based on Dave Farley's Properties of Good Tests:
 https://www.linkedin.com/pulse/tdd-properties-good-tests-dave-farley-iexge/

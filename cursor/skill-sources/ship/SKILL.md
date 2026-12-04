@@ -29,7 +29,7 @@ Before step 1, note paths that are already dirty. Every subagent leaves those pa
 
 2. **Draft PR.** Follow `draft-pr` on that plan path, through verify and `--force-with-lease`. Do not wait for user review. Return the PR URL, branch, base, commit list, and checkout path. Leave `plan.md` untracked.
 
-3. **Attack tests.** In that checkout, follow `attack-tests` on the new and changed examples on that branch. Leave edits unstaged. Do not commit or push.
+3. **Mutation tests.** In that checkout, follow `mutation-tests` on the new and changed examples on that branch. Leave edits unstaged. Do not commit or push.
 
 4. **Pare.** In that checkout, follow `pare-code` on the branch diff, including uncommitted edits. Leave edits unstaged. Do not commit or push.
 

@@ -26,7 +26,7 @@ Do not broaden the work beyond the plan. If the steps are the wrong grain, hand 
 Track each planned commit through:
 
 1. Implement
-2. Attack tests
+2. Mutation tests
 3. Simplify
 4. Verify
 5. Commit
@@ -55,9 +55,9 @@ Inspect its work before continuing. The parent agent owns the result and must co
 
 Keep every commit coherent and independently understandable. Include the production change and its tests in the same commit.
 
-## Attack the tests
+## Mutation tests
 
-After implementation, launch a fresh subagent and tell it to follow `attack-tests` against the current commit’s new and changed examples.
+After implementation, launch a fresh subagent and tell it to follow `mutation-tests` against the current commit’s new and changed examples.
 
 Give it:
 
@@ -73,15 +73,15 @@ Rerun focused tests before simplifying.
 
 ## Simplify without weakening evidence
 
-After the test attack, launch a fresh subagent and tell it to follow `simplify-code` on this commit’s production and spec changes.
+After the mutation review, launch a fresh subagent and tell it to follow `simplify-code` on this commit’s production and spec changes.
 
 Give it:
 
 - the files changed in this commit
-- the test-attack findings that must remain load-bearing
+- the mutation-tests findings that must remain load-bearing
 - a reminder that comments restating the change are not necessary
 
-Treat “do nothing” as valid. Reject simplifications that change behavior, hide provenance, or undo the test attack.
+Treat “do nothing” as valid. Reject simplifications that change behavior, hide provenance, or undo the mutation review.
 
 Rerun focused tests before committing.
 
@@ -131,7 +131,7 @@ The review must check:
 - commit placement and history quality
 - PR wording: template skeleton intact, brief, describes this PR’s remaining diff against its base. Do not expand the body with stack context or process notes.
 
-Treat findings as evidence, not commands. Reconcile them with earlier test-attack and simplification decisions.
+Treat findings as evidence, not commands. Reconcile them with earlier mutation-tests and simplification decisions.
 
 ## Fold review fixes into history
 

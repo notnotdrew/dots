@@ -1,0 +1,4 @@
+interface:
+  display_name: "Mutation Tests"
+  short_description: "Mutate production, fix green specs, and delete or move tests that should go"
+  default_prompt: "Mutate the production seams these tests claim to cover, fix every named example that stays green, and delete, trim, or move examples that are redundant, copy-locked, at the wrong layer, or more expensive to keep than the defect they catch. For wrong layer, move the example to the policy spec, service spec, or model spec that names that policy, service, or model; if that spec already pins the branch, delete the request-spec, job-spec, or presenter-spec copy (mutation 6); if that spec file is missing, create it with this example. Never keep both for confidence. Leave the edits unstaged."

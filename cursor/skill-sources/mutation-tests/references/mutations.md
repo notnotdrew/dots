@@ -1,6 +1,6 @@
-# Attacks
+# Mutations
 
-Load this with the skill. Each attack is a mutation plus the tell that the named examples did not catch it. Prefer running the mutation. The examples are shapes, not scripts to paste into a foreign repo.
+Load this with the skill. Each item is a mutation plus the tell that the named examples did not catch it. Prefer running the mutation. The examples are shapes, not scripts to paste into a foreign repo.
 
 ## 1. Setup already holds the production result
 
@@ -12,7 +12,7 @@ Load this with the skill. Each attack is a mutation plus the tell that the named
 
 **Fix shape:** In the example that claims generation, leave the field nil (or drop the factory line if nothing else needs it). Re-run the deletion: the example must fail with `expected nil to match …`.
 
-**Analog that is not this attack:** A factory assignment *is* load-bearing when `to_create` skips validations and production generates from `validate … on: :create`. Check the persistence path before calling the factory line redundant.
+**Analog that is not this mutation:** A factory assignment *is* load-bearing when `to_create` skips validations and production generates from `validate … on: :create`. Check the persistence path before calling the factory line redundant.
 
 ## 2. Incidental-only coverage
 
@@ -56,7 +56,7 @@ Load this with the skill. Each attack is a mutation plus the tell that the named
 
 **Fix shape:** Keep the layer that names a distinct defect class. Trim the other.
 
-**Analog that is not this attack:** The request spec, job spec, or presenter spec is the only copy, or the policy spec, service spec, or model spec does not pin this branch. That is attack 13: move. Never keep both.
+**Analog that is not this mutation:** The request spec, job spec, or presenter spec is the only copy, or the policy spec, service spec, or model spec does not pin this branch. That is mutation 13: move. Never keep both.
 
 ## 7. Tests heavier than the code
 
@@ -108,27 +108,27 @@ Load this with the skill. Each attack is a mutation plus the tell that the named
 
 ## 13. Wrong layer
 
-**Mutation:** No-op or delete authorize, param transform, or rescue in the request, job, or presenter. If those methods are absent, skip the no-op. If the example fails after the no-op, skip this attack. Then mutate the lower seam (policy, service, or model). If you cannot name that policy, service, or model, ask which one the request, job, or presenter calls.
+**Mutation:** No-op or delete authorize, param transform, or rescue in the request, job, or presenter. If those methods are absent, skip the no-op. If the example fails after the no-op, skip this item. Then mutate the lower seam (policy, service, or model). If you cannot name that policy, service, or model, ask which one the request, job, or presenter calls.
 
 **Tell:** The example is in a request spec, job spec, or presenter spec. The example stays green after the no-op and fails after the lower-seam mutation. Assertions are status, forbidden, or created, with none of: permit list, rescue title, audit context, query overlay.
 
 **Why it matters:** The example fails the lower-seam mutation, so the classification table calls it genuine coverage. The cost is HTTP, auth, or Elasticsearch setup for a branch on the policy, service, or model. Genuine coverage is not a reason to keep the example in the request spec, job spec, or presenter spec.
 
-**Fix shape:** If the policy spec, service spec, or model spec already pins this branch, delete the example from the request spec, job spec, or presenter spec (attack 6). If this example is the only pin, move it to that spec. If that spec file is missing, create it with this example. Do not drop the only pin. Never keep both "for confidence." Do not add a permit list, rescue title, audit context, or query overlay assertion to keep the example in the request spec, job spec, or presenter spec.
+**Fix shape:** If the policy spec, service spec, or model spec already pins this branch, delete the example from the request spec, job spec, or presenter spec (mutation 6). If this example is the only pin, move it to that spec. If that spec file is missing, create it with this example. Do not drop the only pin. Never keep both "for confidence." Do not add a permit list, rescue title, audit context, or query overlay assertion to keep the example in the request spec, job spec, or presenter spec.
 
-**Analog that is not this attack:** A request spec that asserts `create_params` persisted through the permit list stays in the request spec. A request spec that only asserts 403 for a policy the service calls is wrong layer. Named examples stay green while a neighbor fails: that is attack 2.
+**Analog that is not this mutation:** A request spec that asserts `create_params` persisted through the permit list stays in the request spec. A request spec that only asserts 403 for a policy the service calls is wrong layer. Named examples stay green while a neighbor fails: that is mutation 2.
 
 ## Removals
 
 Run these even when the named example fails its mutation. A red example can still be the wrong one to keep. File one reason, the sharpest. Cite `path:line`. Name the defect class that disappears.
 
-Attacks 6, 7, 11, 12, and 13 are removals. The tells below cover the cases those five miss.
+Mutations 6, 7, 11, 12, and 13 are removals. The tells below cover the cases those five miss.
 
 ### R1. Redundant
 
 **Tell:** Two or more examples in the same file fail together. They do not name different branches, boundaries, or user-visible outcomes. Copy-pasted examples with a different label, id, or fixture count.
 
-**Also:** Attack 6 (dual-layer copy) and attack 12 (same outcome, two exceptions). A broader example that already arranges the same records and asserts the same outcome makes the narrower one redundant.
+**Also:** Mutation 6 (dual-layer copy) and mutation 12 (same outcome, two exceptions). A broader example that already arranges the same records and asserts the same outcome makes the narrower one redundant.
 
 **Fix shape:** Keep the example closest to the seam. Delete the others.
 
@@ -142,13 +142,13 @@ Attacks 6, 7, 11, 12, and 13 are removals. The tells below cover the cases those
 
 **Tell:** The arrange is factories, stubs, `travel_to`, auth, or several records. The production behavior is a constant, a getter, a one-line delegation, or a branch with no interesting wrong answer. The setup is longer than the code it protects.
 
-**Also:** Attack 7 (tests heavier than the code).
+**Also:** Mutation 7 (tests heavier than the code).
 
 **Fix shape:** Delete the example. Do not add setup to rescue it.
 
 ### R4. More hassle than the defect
 
-**Tell:** The example fails on incidental edits (wording, markup wrapper, key order, timestamp formatting) or restates framework or library behavior (attack 11). Deleting it lets no product bug through that another example does not already catch. A trivial delegation or getter whose only failure mode is "the literal changed in one place" belongs here.
+**Tell:** The example fails on incidental edits (wording, markup wrapper, key order, timestamp formatting) or restates framework or library behavior (mutation 11). Deleting it lets no product bug through that another example does not already catch. A trivial delegation or getter whose only failure mode is "the literal changed in one place" belongs here.
 
 **Fix shape:** Delete it. If a real behavior is buried under the incidental assertion, keep one assertion on that behavior and drop the rest.
 
@@ -158,13 +158,13 @@ Attacks 6, 7, 11, 12, and 13 are removals. The tells below cover the cases those
 
 **Tell:** The example is in a request spec, job spec, or presenter spec. Assertions are status, forbidden, or created, with none of: permit list, rescue title, audit context, query overlay. The branch lives on a policy, service, or model. Cite `path:line`. Name the policy spec, service spec, or model spec the example moves to.
 
-**Also:** Attack 13 (wrong layer). Dual-layer copy (attack 6) is the special case: that spec already pins this branch.
+**Also:** Mutation 13 (wrong layer). Dual-layer copy (mutation 6) is the special case: that spec already pins this branch.
 
-**Fix shape:** If that spec already pins this branch, delete the example (attack 6). If this example is the only pin, move it to that spec. If that spec file is missing, create it with this example. Do not drop the only pin. Never keep both "for confidence." Do not narrow the example in the request spec, job spec, or presenter spec.
+**Fix shape:** If that spec already pins this branch, delete the example (mutation 6). If this example is the only pin, move it to that spec. If that spec file is missing, create it with this example. Do not drop the only pin. Never keep both "for confidence." Do not narrow the example in the request spec, job spec, or presenter spec.
 
 **Not a removal of the check:** If this example is the only pin of a security check or real branch, move it. Do not drop it. HTTP, auth, or Elasticsearch cost on the request spec, job spec, or presenter spec does not make the check optional.
 
-## Attack order
+## Mutation order
 
 When time is limited, run in this order:
 

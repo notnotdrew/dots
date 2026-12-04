@@ -1,10 +1,10 @@
 ---
-name: attack-tests
-description: Attacks new or changed tests by mutating production code, fixtures, and clocks to see whether the named examples still pass, then deletes, trims, or moves examples that are redundant, copy-locked, at the wrong layer, or more expensive to keep than the defect they catch. Leaves those edits unstaged. Use when the user asks for an antagonistic test review, mutation-style test review, coverage-theater check, which tests to remove, or whether specs would stay green if the implementation were deleted.
+name: mutation-tests
+description: Mutates production code, fixtures, and clocks against new or changed tests to see whether the named examples still pass, then deletes, trims, or moves examples that are redundant, copy-locked, at the wrong layer, or more expensive to keep than the defect they catch. Leaves those edits unstaged. Use when the user asks for an antagonistic test review, mutation-style test review, coverage-theater check, which tests to remove, or whether specs would stay green if the implementation were deleted.
 disable-model-invocation: true
 ---
 
-# Attack Tests
+# Mutation Tests
 
 Treat the tests as the accused. Your job is to make the production behavior wrong — or stop it from running — and fix every named example that stays green. Then walk the same examples for the removal tells: redundant, useless, copy-locked, at the wrong layer, or more expensive to keep than the defect they catch.
 
@@ -16,12 +16,12 @@ Prefer this over `test-design` when the question is "do these tests actually cat
 
 1. Identify the **claimed behaviors**: test names, ticket acceptance criteria, PR description.
 2. For each claim, find the production seam that should enforce it (callback, branch, payload, clock, guard).
-3. Load [attacks](references/attacks.md) and run the cheapest attack that could falsify the claim.
+3. Load [mutations](references/mutations.md) and run the cheapest mutation that could falsify the claim.
 4. Prefer a real mutation plus the relevant spec files. Label inspection-only findings as inspection-only.
-5. Walk every new or changed example for the removal tells, including ones the mutation turned red. Load the removal tells in [attacks](references/attacks.md).
-6. Apply the fixes in the working tree and leave them unstaged. A survivor gets the smallest change that makes this mutation fail in this example. A removal is deleted, narrowed until the tell is gone, or moved to the policy spec, service spec, or model spec that names that policy, service, or model. Wrong layer moves (create that spec if it is missing), or deletes when that spec already pins the branch (attack 6); do not narrow it in the request spec, job spec, or presenter spec.
+5. Walk every new or changed example for the removal tells, including ones the mutation turned red. Load the removal tells in [mutations](references/mutations.md).
+6. Apply the fixes in the working tree and leave them unstaged. A survivor gets the smallest change that makes this mutation fail in this example. A removal is deleted, narrowed until the tell is gone, or moved to the policy spec, service spec, or model spec that names that policy, service, or model. Wrong layer moves (create that spec if it is missing), or deletes when that spec already pins the branch (mutation 6); do not narrow it in the request spec, job spec, or presenter spec.
 
-If no target is given, ask which spec files, diff, or PR to attack.
+If no target is given, ask which spec files, diff, or PR to review.
 
 ## Stance
 
@@ -43,14 +43,14 @@ A green suite after a targeted mutation is a finding. So is an example that shou
 
 ## Verification
 
-Run the attack when the repo can run the relevant examples. Do not mutate the user's long-lived working tree in place.
+Run the mutations when the repo can run the relevant examples. Do not mutate the user's long-lived working tree in place.
 
 1. Prefer a disposable checkout (WorkTrunk / worktree) at the review head.
 2. Apply one mutation at a time. Revert before the next.
 3. Run only the spec files that claim the behavior, then one broader related file if those stay green (incidental coverage often lives next door).
 4. Record the exact command, the mutation, and the pass/fail counts.
 
-If you cannot run tests, walk the same attacks on paper: factory assignment vs callback guard, clock coincidence, stubbed collaborator returning the asserted default. Mark the finding `inspection-only`. Do not pretend you ran a suite.
+If you cannot run tests, walk the same mutations on paper: factory assignment vs callback guard, clock coincidence, stubbed collaborator returning the asserted default. Mark the finding `inspection-only`. Do not pretend you ran a suite.
 
 Never leave a mutation in the tree. The fixes are separate: write them in the real working tree and leave them unstaged.
 
@@ -62,7 +62,7 @@ For each new or changed example, write one sentence: "This example claims that p
 
 If the name says "assigns a UUID v4 on create", X is the model callback, not the factory. If the name says "syncs monthly MAU", X is the metric payload and the month boundary, not `sync` returning true.
 
-### 2. Attack the seam, not the example
+### 2. Mutate the seam, not the example
 
 Mutate production or the fixture so the claim is false, while leaving the example's setup and assertions intact. Typical first cuts, in order:
 
@@ -72,7 +72,7 @@ Mutate production or the fixture so the claim is false, while leaving the exampl
 - move `travel_to` onto a clock where zones or dates disagree
 - give a stubbed collaborator a distinctive return instead of the implicit zero/empty/nil
 
-See [attacks](references/attacks.md) for the catalog distilled from real review comments.
+See [mutations](references/mutations.md) for the catalog distilled from real review comments.
 
 ### 3. Classify the result
 
@@ -98,13 +98,13 @@ After a survivor, look for the mechanism that hid it:
 
 Do this for every new or changed example, including ones that failed their mutation. Genuine coverage is not a reason to keep a bad example.
 
-For each example, name the smallest production defect that fails this example and no other. Then apply the removal tells in [attacks](references/attacks.md). File one reason, the sharpest:
+For each example, name the smallest production defect that fails this example and no other. Then apply the removal tells in [mutations](references/mutations.md). File one reason, the sharpest:
 
 - **Redundant.** A sibling already fails on that defect. The examples do not cover different branches, boundaries, or outcomes.
 - **Copy-locked.** The expected value repeats user-facing wording or a source literal, and editing that text is the only way the example fails.
 - **Setup exceeds the claim.** Factories, stubs, clocks, auth, or records exist to pin a constant, a getter, a one-line map, or a defect a maintainer would not ship by accident.
 - **Hassle.** Keeping it means rework on incidental edits, a second layer that repeats a sibling, or a restatement of library behavior, and no unique product bug is lost.
-- **Wrong layer.** The example is in a request spec, job spec, or presenter spec, and the branch lives on a policy, service, or model (attack 13). Move it to the spec that names that policy, service, or model; if that spec already pins the branch, delete (attack 6); if that spec file is missing, create it with this example. Do not file Hassle because the request spec, job spec, or presenter spec uses HTTP, auth, or Elasticsearch.
+- **Wrong layer.** The example is in a request spec, job spec, or presenter spec, and the branch lives on a policy, service, or model (mutation 13). Move it to the spec that names that policy, service, or model; if that spec already pins the branch, delete (mutation 6); if that spec file is missing, create it with this example. Do not file Hassle because the request spec, job spec, or presenter spec uses HTTP, auth, or Elasticsearch.
 
 These are the usual shapes. For a shape not listed, use the same test: name the cost of keeping the example and the defect class that disappears. Drop it when the cost wins.
 
@@ -112,7 +112,7 @@ Cite `path:line`. If the example is the only pin of a real branch, boundary, sec
 
 ### 6. Apply the smallest honest fix
 
-Apply the change that makes **this** mutation fail in **this** example, without turning the spec into a second implementation. When a removal tell applies, delete the example, narrow it until the tell is gone, or move it to the policy spec, service spec, or model spec that names that policy, service, or model. Wrong layer is move or delete (attack 6), not narrow. Leave the edits unstaged.
+Apply the change that makes **this** mutation fail in **this** example, without turning the spec into a second implementation. When a removal tell applies, delete the example, narrow it until the tell is gone, or move it to the policy spec, service spec, or model spec that names that policy, service, or model. Wrong layer is move or delete (mutation 6), not narrow. Leave the edits unstaged.
 
 Good fixes: stop pre-assigning the field in the example; stub the boundary and return a distinctive value; pick a clock where the zones disagree; assert `with` on the payload that would be wrong; delete the extra example when a sibling already pins the defect; assert status, role, or error class instead of the sentence; move a Wrong layer example to that spec.
 
@@ -126,7 +126,7 @@ Bad fixes: add a second mirror assertion; stub until the example is a transcript
 ### Claims
 - <example name> claims <production behavior>
 
-### Attacks
+### Mutations
 | Claim | Mutation | Command | Named examples | Other failures |
 |---|---|---|---|---|
 | … | `path:line` <what changed> | `rspec …` | N pass / N fail | <file:line or none> |
@@ -158,7 +158,7 @@ Bad fixes: add a second mirror assertion; stub until the example is a transcript
 
 An example that fails its mutation and also matches a removal tell goes under Drop or trim, not Genuine coverage.
 
-Omit empty sections. The report describes work already done. If every attack failed the named examples and nothing was worth changing, say so in one paragraph and stop.
+Omit empty sections. The report describes work already done. If every mutation failed the named examples and nothing was worth changing, say so in one paragraph and stop.
 
 ## Guidelines
 
@@ -187,7 +187,7 @@ Don't:
 
 ## Related Skills
 
-- `test-design` — Farley scores when the ask is quality of the suite, not an attack
+- `test-design` — Farley scores when the ask is quality of the suite, not a mutation review
 - `review-code` — broader change review; load its test-quality notes when tests are only part of the diff
 - `tdd` — catch these at write time
 - `human-terms` — rewrite survivors into PR-comment briefs when the user wants comment-ready text
