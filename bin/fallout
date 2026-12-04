@@ -1,0 +1,1076 @@
+#!/usr/bin/env bash
+# Coordinator: init a repo, gate the weekday slots, run a headless scan,
+# and open a diagnosis workspace only for a suspicious note.
+#
+# Usage:
+#   fallout init
+#   fallout run
+#   fallout launchd-setup [--no-open] [--no-reload]
+
+set -euo pipefail
+
+SCRIPT_NAME="$(basename "$0")"
+SCRIPT_DIR="$(CDPATH= cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly SCRIPT_NAME
+readonly SCRIPT_DIR
+
+readonly YAML_HELPER="${SCRIPT_DIR}/lib/fallout_yaml.rb"
+readonly QUERY_HELPER="${SCRIPT_DIR}/lib/fallout_query.rb"
+readonly CONFIG_DIR="${FALLOUT_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/fallout}"
+readonly CONFIG_FILE="${CONFIG_DIR}/config.yml"
+readonly GITIGNORE_GLOBAL="${FALLOUT_GITIGNORE_GLOBAL:-$HOME/.gitignore_global}"
+
+die() {
+  printf '%s: error: %s\n' "$SCRIPT_NAME" "$*" >&2
+  exit 1
+}
+
+usage() {
+  cat <<'EOF'
+Usage: fallout <init|run|launchd-setup>
+
+  init    Write the fallout directory, register cwd, and ensure the gitignore entry
+  run     Consider each registered repository in the weekday scan slots
+  launchd-setup   Install the weekday LaunchAgent [--no-open] [--no-reload]
+EOF
+}
+
+# Prefer mise Ruby when PATH is minimal and the shell has not been initialized.
+resolve_mise() {
+  local candidate
+  if command -v mise >/dev/null 2>&1; then
+    command -v mise
+    return 0
+  fi
+  for candidate in \
+    "${HOME}/.local/bin/mise" \
+    /opt/homebrew/bin/mise \
+    /usr/local/bin/mise
+  do
+    if [[ -x "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+run_ruby() {
+  local helper=$1
+  shift
+  local mise_bin
+  if mise_bin=$(resolve_mise); then
+    "$mise_bin" exec -- ruby "$helper" "$@"
+  else
+    ruby "$helper" "$@"
+  fi
+}
+
+ruby_yaml() {
+  run_ruby "$YAML_HELPER" "$@"
+}
+
+ensure_gitignore_entry() {
+  local file=$1
+  local line="fallout/"
+  touch "$file"
+  if ! grep -Fxq -- "$line" "$file"; then
+    printf '%s\n' "$line" >>"$file"
+  fi
+}
+
+write_guide() {
+  local path=$1
+  [[ -f "$path" ]] && return 0
+  cat >"$path" <<'EOF'
+# Guide
+
+Look for production fallout from this repo's own recent trunk commits.
+
+The coordinator already fetched those commits and ran a shared query snapshot. This agent maps the snapshot to this repo. The repo guide names Datadog services, RUM applications, and whether Honeybadger exists.
+
+Commits: the last 14 days on origin/<trunk>, by the local git user.name and user.email. Skip merge noise that is not this author's.
+
+Follow pup-cli and honeybadger-cli for a closer look on a candidate. Production only. Read-only. Do not resolve, ignore, or comment.
+
+Read log.md first. That is the running memory of signals already seen.
+
+A signal is fallout only when it is new or newly worse, and it maps to those commits: a backtrace in a file they touched, a resource they changed, or a spike that starts after they landed. Skip standing noise, other people's work, and a fault already in the log unless the count or message changed.
+
+Write log.md. Write the slot note. The note opens with the word quiet or the word suspicious.
+
+quiet: what was rechecked, what is still watched, why nothing new is fallout.
+suspicious: the claim, the Honeybadger fault or Datadog query, the commits, and why it maps.
+
+Do not edit the app, commit, or open a pull request.
+Do not open a workspace. The coordinator does that after a suspicious note.
+
+One mapper writes the log and the note. It may take a closer look on a candidate. Subagents do not write those files.
+EOF
+}
+
+write_log() {
+  local path=$1
+  [[ -s "$path" ]] && return 0
+  printf '%s\n' '# Log' >"$path"
+}
+
+# FALLOUT_NOW=YYYY-MM-DDTHH:MM:SS, otherwise the local clock.
+current_now() {
+  if [[ -n "${FALLOUT_NOW:-}" ]]; then
+    printf '%s\n' "$FALLOUT_NOW"
+  else
+    date '+%Y-%m-%dT%H:%M:%S'
+  fi
+}
+
+# Print: date weekday hour minute (weekday: 1=Mon .. 7=Sun).
+parse_clock() {
+  ruby_yaml parse_now "$(current_now)"
+}
+
+# %y%m%d from YYYY-MM-DD. 2026-12-03 → 261203.
+yymmdd_from_today() {
+  local today=$1
+  printf '%s%s%s\n' "${today:2:2}" "${today:5:2}" "${today:8:2}"
+}
+
+# Morning 10:00 inclusive until 12:00 exclusive. Afternoon 14:00 until 16:00.
+slot_name() {
+  local hour=$1
+  local minute=$2
+  local mins
+  mins=$((10#$hour * 60 + 10#$minute))
+  if [[ "$mins" -ge $((10 * 60)) && "$mins" -lt $((12 * 60)) ]]; then
+    printf '%s\n' am
+  elif [[ "$mins" -ge $((14 * 60)) && "$mins" -lt $((16 * 60)) ]]; then
+    printf '%s\n' pm
+  else
+    printf '%s\n' none
+  fi
+}
+
+list_registered_repos() {
+  if [[ -n "${FALLOUT_REPO:-}" ]]; then
+    printf '%s\n' "$FALLOUT_REPO"
+    return 0
+  fi
+  if [[ ! -f "$CONFIG_FILE" ]]; then
+    return 0
+  fi
+  ruby_yaml list_repos "$CONFIG_FILE"
+}
+
+# Repo whose progress_pid this process wrote. The EXIT trap clears only that
+# file, so a skip of someone else's live pid leaves their lock alone.
+CURRENT_PROGRESS_YML=""
+DELIVERED_WORKTREE=""
+DELIVERED_WORKSPACE=""
+# One shared query snapshot per `fallout run`. QUERY_RAN is 1 after the first
+# eligible repo triggers the pass; later repos reuse QUERY_STATUS.
+QUERY_SNAPSHOT_PATH=""
+QUERY_RAN=0
+QUERY_STATUS=0
+
+release_progress() {
+  local repo_yml
+  repo_yml=${CURRENT_PROGRESS_YML:-}
+  [[ -n "$repo_yml" ]] || return 0
+  CURRENT_PROGRESS_YML=""
+  if [[ -f "$repo_yml" ]]; then
+    ruby_yaml clear_progress_pid "$repo_yml" || true
+  fi
+}
+
+cleanup_run() {
+  release_progress
+  if [[ -n "${QUERY_SNAPSHOT_PATH:-}" ]]; then
+    rm -f -- "$QUERY_SNAPSHOT_PATH"
+    QUERY_SNAPSHOT_PATH=""
+  fi
+}
+
+# Commits on origin/<trunk> in the last 14 days by user.name or user.email.
+count_author_commits() {
+  local repo_path=$1
+  local trunk=$2
+  local name email count
+  name=$(git -C "$repo_path" config --get user.name 2>/dev/null || true)
+  email=$(git -C "$repo_path" config --get user.email 2>/dev/null || true)
+  if [[ -z "$name" && -z "$email" ]]; then
+    printf '0\n'
+    return 0
+  fi
+  if [[ -n "$name" && -n "$email" ]]; then
+    count=$(git -C "$repo_path" rev-list --count --since='14 days ago' --no-merges --author="$name" --author="$email" "origin/${trunk}") || return 1
+  elif [[ -n "$name" ]]; then
+    count=$(git -C "$repo_path" rev-list --count --since='14 days ago' --no-merges --author="$name" "origin/${trunk}") || return 1
+  else
+    count=$(git -C "$repo_path" rev-list --count --since='14 days ago' --no-merges --author="$email" "origin/${trunk}") || return 1
+  fi
+  printf '%s\n' "$count"
+}
+
+# Coordinator quiet stamp for an empty author log or a missing candidate.
+write_coordinator_quiet() {
+  local repo_path=$1
+  local yymmdd=$2
+  local slot=$3
+  local reason=$4
+  local note_path="${repo_path}/fallout/notes/${yymmdd}-${slot}.md"
+  local log_path="${repo_path}/fallout/log.md"
+
+  mkdir -p "${repo_path}/fallout/notes"
+  printf 'quiet\n%s\n' "$reason" >"$note_path"
+  if [[ ! -f "$log_path" ]]; then
+    printf '%s\n' '# Log' >"$log_path"
+  fi
+  printf '%s\n' "${yymmdd} ${slot}: quiet — ${reason}" >>"$log_path"
+  printf 'fallout: %s — quiet note\n' "$repo_path"
+}
+
+# FALLOUT_QUERIES is the test/prod override. Unset means fallout_query.rb.
+run_shared_query() {
+  local repo_path=$1
+  local snapshot_path=$2
+  if [[ -n "${FALLOUT_QUERIES:-}" ]]; then
+    "$FALLOUT_QUERIES" "$repo_path" "$snapshot_path"
+    return
+  fi
+  run_ruby "$QUERY_HELPER" "$repo_path" "$snapshot_path"
+}
+
+retry_later() {
+  local repo_path=$1
+  local reason=$2
+  printf 'fallout: skip %s — %s; the next tick retries\n' "$repo_path" "$reason"
+}
+
+# Point the worktree's fallout entry at the registered directory path.
+# The target string stays that path; physical resolution would follow a symlink.
+install_fallout_link() {
+  local repo_path=$1
+  local worktree=$2
+  local registered="${repo_path}/fallout"
+  local dest="${worktree}/fallout"
+  local current=""
+
+  if [[ "$dest" == "$registered" || "$worktree" == "$repo_path" ]]; then
+    return 1
+  fi
+  if [[ ! -e "$registered" && ! -L "$registered" ]]; then
+    return 1
+  fi
+
+  if [[ -L "$dest" ]]; then
+    current=$(readlink "$dest") || return 1
+    if [[ "$current" == "$registered" ]]; then
+      return 0
+    fi
+    # Unlink the symlink itself. Do not pass -r or a trailing slash.
+    rm -f "$dest" || return 1
+  elif [[ -d "$dest" ]]; then
+    ruby_yaml remove_copied_dir "$dest" "$registered" || return 1
+  elif [[ -e "$dest" ]]; then
+    rm -f "$dest" || return 1
+  fi
+
+  ln -s "$registered" "$dest"
+}
+
+# 0 ok, 1 fetch failed, 2 missing origin/<trunk>.
+fetch_trunk() {
+  local repo_abs=$1
+  local trunk=$2
+
+  if ! GIT_TERMINAL_PROMPT=0 git -C "$repo_abs" fetch origin --prune >/dev/null 2>&1; then
+    return 1
+  fi
+  if ! git -C "$repo_abs" rev-parse --verify --quiet "refs/remotes/origin/${trunk}^{commit}" >/dev/null 2>&1; then
+    return 2
+  fi
+  return 0
+}
+
+report_fetch_failure() {
+  local repo_path=$1
+  local trunk=$2
+  local status=$3
+  if [[ "$status" -eq 2 ]]; then
+    retry_later "$repo_path" "missing origin/${trunk}"
+  else
+    retry_later "$repo_path" "could not fetch origin"
+  fi
+}
+
+# Fetch trunk, open drew/fallout-<yymmdd>-<slot>, and share the registered directory.
+# On failure the caller leaves open_diagnosis unset. Prints nothing.
+deliver_worktree() {
+  local repo_path=$1
+  local yymmdd=$2
+  local slot=$3
+  local repo_abs trunk branch checkout herdr path workspace create_status json_file list_file fetch_status
+
+  DELIVERED_WORKTREE=""
+  DELIVERED_WORKSPACE=""
+  repo_abs=$repo_path
+  if [[ "$repo_abs" != /* ]]; then
+    if ! repo_abs=$(CDPATH= cd "$repo_path" && pwd); then
+      retry_later "$repo_path" "delivery failed"
+      return 1
+    fi
+  fi
+
+  if ! trunk=$(ruby_yaml trunk_name "${repo_abs}/fallout/config.yml"); then
+    retry_later "$repo_path" "delivery failed"
+    return 1
+  fi
+  if [[ ! "$trunk" =~ ^[A-Za-z0-9._/-]+$ || "$trunk" == *..* ]]; then
+    retry_later "$repo_path" "delivery failed"
+    return 1
+  fi
+
+  fetch_status=0
+  fetch_trunk "$repo_abs" "$trunk" || fetch_status=$?
+  if [[ "$fetch_status" -ne 0 ]]; then
+    report_fetch_failure "$repo_path" "$trunk" "$fetch_status"
+    return 1
+  fi
+
+  branch="drew/fallout-${yymmdd}-${slot}"
+  # Beside the registered checkout. Herdr's default is ~/.herdr/worktrees.
+  checkout="${repo_abs}.${branch//\//-}"
+  herdr=${FALLOUT_HERDR:-herdr}
+  json_file=$(mktemp "${TMPDIR:-/tmp}/fallout-herdr.XXXXXX") || {
+    retry_later "$repo_path" "delivery failed"
+    return 1
+  }
+  list_file=$(mktemp "${TMPDIR:-/tmp}/fallout-herdr.XXXXXX") || {
+    rm -f "$json_file"
+    retry_later "$repo_path" "delivery failed"
+    return 1
+  }
+
+  create_status=0
+  if ! "$herdr" worktree create \
+    --cwd "$repo_abs" \
+    --branch "$branch" \
+    --base "origin/${trunk}" \
+    --path "$checkout" \
+    --no-focus \
+    >"$json_file" 2>/dev/null; then
+    create_status=1
+  fi
+
+  path=""
+  workspace=""
+  if [[ "$create_status" -eq 0 ]]; then
+    path=$(ruby_yaml herdr_create_path "$json_file" 2>/dev/null || true)
+    workspace=$(ruby_yaml herdr_create_workspace "$json_file" 2>/dev/null || true)
+    if [[ "$path" != /* || ! -d "$path" || "$path" == "$repo_abs" ]]; then
+      path=""
+      workspace=""
+    fi
+  fi
+
+  if [[ -z "$path" ]]; then
+    if "$herdr" worktree list --cwd "$repo_abs" >"$list_file" 2>/dev/null; then
+      path=$(ruby_yaml herdr_list_path "$list_file" "$branch" 2>/dev/null || true)
+      workspace=$(ruby_yaml herdr_list_workspace "$list_file" "$branch" 2>/dev/null || true)
+    fi
+    if [[ "$path" != /* || ! -d "$path" || "$path" == "$repo_abs" ]]; then
+      path=""
+      workspace=""
+    fi
+  fi
+
+  rm -f "$json_file" "$list_file"
+
+  if [[ -z "$path" ]]; then
+    retry_later "$repo_path" "delivery failed"
+    return 1
+  fi
+  if ! install_fallout_link "$repo_abs" "$path"; then
+    retry_later "$repo_path" "delivery failed"
+    return 1
+  fi
+
+  DELIVERED_WORKTREE=$path
+  DELIVERED_WORKSPACE=$workspace
+  return 0
+}
+
+write_workspace_trusted() {
+  local checkout=$1
+  local projects slug dest
+  projects=${FALLOUT_CURSOR_PROJECTS:-${HOME}/.cursor/projects}
+  slug=$(ruby_yaml workspace_slug "$checkout") || return 1
+  [[ -n "$slug" ]] || return 1
+  dest="${projects}/${slug}/.workspace-trusted"
+  if [[ -f "$dest" ]]; then
+    return 0
+  fi
+  mkdir -p "$(dirname "$dest")"
+  printf '{"trustedAt":"%s","workspacePath":"%s"}\n' "$(current_now)" "$checkout" >"$dest"
+}
+
+# The launchd PATH is not the pane's PATH. The pane shell picks bat, then cat.
+# --paging=never leaves the note in the workspace instead of a pager.
+show_kept_note() {
+  local repo_path=$1
+  local worktree=$2
+  local workspace=$3
+  local note_path=$4
+  local herdr pane_file pane note viewer
+
+  [[ -n "$worktree" && -n "$workspace" && -f "$note_path" ]] || return 0
+
+  note="fallout/notes/$(basename -- "$note_path")"
+  herdr=${FALLOUT_HERDR:-herdr}
+  pane_file=$(mktemp "${TMPDIR:-/tmp}/fallout-herdr.XXXXXX") || {
+    printf 'fallout: %s — could not show the note\n' "$repo_path"
+    return 0
+  }
+  if ! "$herdr" pane list --workspace "$workspace" >"$pane_file" 2>/dev/null; then
+    rm -f "$pane_file"
+    printf 'fallout: %s — could not show the note\n' "$repo_path"
+    return 0
+  fi
+  pane=$(ruby_yaml herdr_pane_id "$pane_file" "$worktree" 2>/dev/null || true)
+  rm -f "$pane_file"
+  if [[ -z "$pane" ]]; then
+    printf 'fallout: %s — could not show the note\n' "$repo_path"
+    return 0
+  fi
+
+  viewer="if command -v bat >/dev/null 2>&1; then bat --paging=never -- $(printf '%q' "$note"); else cat -- $(printf '%q' "$note"); fi"
+
+  if ! "$herdr" pane run "$pane" "$viewer" >/dev/null 2>&1; then
+    printf 'fallout: %s — could not show the note\n' "$repo_path"
+    return 0
+  fi
+  printf 'fallout: %s — showed the note\n' "$repo_path"
+}
+
+# Prompt for the mapper. Paths are the registered checkout.
+# The coordinator writes a quiet note only for an empty author log or a
+# missing candidate. The mapper writes quiet or suspicious when it runs.
+orchestrator_prompt() {
+  local repo=$1
+  local yymmdd=$2
+  local slot=$3
+  local snapshot=$4
+  local guide="${repo}/fallout/guide.md"
+  local log="${repo}/fallout/log.md"
+  local note="${repo}/fallout/notes/${yymmdd}-${slot}.md"
+
+  cat <<EOF
+You are the Fallout mapper.
+
+Follow the guide at ${guide}.
+
+The shared query snapshot is at ${snapshot}.
+The query pass already ran. Map the snapshot to this repo's commits. Do not rediscover accounts or projects.
+
+Write the log at ${log} and the slot note at ${note} itself. Subagents do not.
+
+It may take a closer look on a candidate.
+
+It must not edit or commit application files.
+It must not open a pull request.
+It must not open a workspace.
+
+Follow pup-cli and honeybadger-cli.
+EOF
+}
+
+diagnose_prompt() {
+  local note=$1
+  local log=$2
+
+  cat <<EOF
+/diagnose /delegate
+
+There is no Linear ticket. The report is the fallout claim in ${note}.
+Read that note and ${log}. The suspected commits are named there.
+
+Follow diagnose. Skip the Linear fetch. Pin the report from the note.
+Use pup-cli and honeybadger-cli for evidence. Discuss with Drew. Then stop.
+EOF
+}
+
+# cwd is the registered checkout. --trust lets a headless run write the note.
+run_orchestrator() {
+  local repo_path=$1
+  local yymmdd=$2
+  local slot=$3
+  local snapshot=$4
+  local repo_abs prompt agent status
+
+  repo_abs=$repo_path
+  if [[ "$repo_abs" != /* ]]; then
+    repo_abs=$(CDPATH= cd "$repo_path" && pwd) || return 1
+  fi
+
+  prompt=$(orchestrator_prompt "$repo_abs" "$yymmdd" "$slot" "$snapshot") || return 1
+  agent=${FALLOUT_AGENT:-agent}
+  status=0
+  (
+    cd "$repo_abs" || exit 1
+    "$agent" -p "$prompt" --trust
+  ) || status=$?
+  return "$status"
+}
+
+root_pane_id() {
+  local workspace=$1
+  local worktree=$2
+  local herdr pane_file pane
+  herdr=${FALLOUT_HERDR:-herdr}
+  pane_file=$(mktemp "${TMPDIR:-/tmp}/fallout-herdr.XXXXXX") || return 1
+  if ! "$herdr" pane list --workspace "$workspace" >"$pane_file" 2>/dev/null; then
+    rm -f "$pane_file"
+    return 1
+  fi
+  pane=$(ruby_yaml herdr_pane_id "$pane_file" "$worktree" 2>/dev/null || true)
+  rm -f "$pane_file"
+  [[ -n "$pane" ]] || return 1
+  printf '%s\n' "$pane"
+}
+
+# Start a cursor agent in the delivered workspace and prompt diagnose.
+# On failure the caller leaves open_diagnosis unset.
+start_diagnosis() {
+  local repo_path=$1
+  local worktree=$2
+  local workspace=$3
+  local note_path=$4
+  local log_path=$5
+  local herdr pane prompt name
+
+  herdr=${FALLOUT_HERDR:-herdr}
+  if ! write_workspace_trusted "$worktree"; then
+    retry_later "$repo_path" "could not trust the workspace"
+    return 1
+  fi
+  if ! pane=$(root_pane_id "$workspace" "$worktree"); then
+    retry_later "$repo_path" "could not find the workspace pane"
+    return 1
+  fi
+
+  name="fallout"
+  if ! "$herdr" agent start "$name" --kind cursor --pane "$pane" -- --approve-mcps >/dev/null 2>&1; then
+    retry_later "$repo_path" "could not start the diagnosis agent"
+    return 1
+  fi
+  "$herdr" agent wait "$name" --timeout 30000 >/dev/null 2>&1 || true
+
+  prompt=$(diagnose_prompt "$note_path" "$log_path") || return 1
+  if ! "$herdr" agent prompt "$name" "$prompt" >/dev/null 2>&1; then
+    retry_later "$repo_path" "could not prompt the diagnosis agent"
+    return 1
+  fi
+  return 0
+}
+
+# Fail closed for the fixture, or when this path is not inside a work tree.
+preflight_repo() {
+  local repo_path=$1
+  if [[ "${FALLOUT_PREFLIGHT_FIXTURE:-}" == "fail" ]]; then
+    return 1
+  fi
+  git -C "$repo_path" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
+  return 0
+}
+
+open_diagnosis_workspace() {
+  local repo_path=$1
+  local repo_yml=$2
+  local yymmdd=$3
+  local slot=$4
+  local note_path=$5
+  local log_path="${repo_path}/fallout/log.md"
+
+  if ! deliver_worktree "$repo_path" "$yymmdd" "$slot"; then
+    return 1
+  fi
+  printf 'fallout: %s — worktree %s\n' "$repo_path" "$DELIVERED_WORKTREE"
+
+  if ! start_diagnosis "$repo_path" "$DELIVERED_WORKTREE" "$DELIVERED_WORKSPACE" "$note_path" "$log_path"; then
+    return 1
+  fi
+  ruby_yaml set_open_diagnosis "$repo_yml" "$note_path"
+  show_kept_note "$repo_path" "$DELIVERED_WORKTREE" "$DELIVERED_WORKSPACE" "$note_path"
+  printf 'fallout: %s — diagnosis workspace %s\n' "$repo_path" "$DELIVERED_WORKSPACE"
+  return 0
+}
+
+classify_note() {
+  local repo_path=$1
+  local repo_yml=$2
+  local yymmdd=$3
+  local slot=$4
+  local note_path=$5
+  local agent_status=$6
+  local word
+
+  if [[ ! -f "$note_path" ]]; then
+    if [[ "$agent_status" -ne 0 ]]; then
+      printf 'fallout: skip %s — agent failed; the slot is unstamped\n' "$repo_path"
+    else
+      printf 'fallout: %s — slot left unstamped\n' "$repo_path"
+    fi
+    return 0
+  fi
+
+  word=$(ruby_yaml note_word "$note_path")
+  case "$word" in
+    quiet)
+      printf 'fallout: %s — quiet note\n' "$repo_path"
+      ;;
+    suspicious)
+      printf 'fallout: %s — suspicious note\n' "$repo_path"
+      if ! open_diagnosis_workspace "$repo_path" "$repo_yml" "$yymmdd" "$slot" "$note_path"; then
+        printf 'fallout: %s — diagnosis workspace not opened; a later tick retries\n' "$repo_path"
+      fi
+      ;;
+    *)
+      rm -f -- "$note_path"
+      printf 'fallout: %s — note rejected; the slot is unstamped\n' "$repo_path"
+      ;;
+  esac
+  return 0
+}
+
+# One repo. Skips, query failures, and agent failures return 0 so the caller
+# can keep going. The slot stamp is the note file. The coordinator writes a
+# quiet note only for an empty author log or a missing candidate. The mapper
+# writes quiet or suspicious when it runs. A failed agent does not delete a
+# kept one.
+consider_repo() {
+  local repo_path=$1
+  local today=$2
+  local weekday=$3
+  local hour=$4
+  local minute=$5
+  local slot yymmdd repo_yml note_path state pid agent_status word open_diagnosis trunk fetch_status author_count candidate
+
+  # 1=Mon .. 7=Sun.
+  if [[ "$weekday" -lt 1 || "$weekday" -gt 5 ]]; then
+    printf 'fallout: skip %s — not a weekday\n' "$repo_path"
+    return 0
+  fi
+
+  slot=$(slot_name "$hour" "$minute")
+  if [[ "$slot" == "none" ]]; then
+    printf 'fallout: skip %s — not a scan slot\n' "$repo_path"
+    return 0
+  fi
+
+  repo_yml="${repo_path}/fallout/config.yml"
+  if [[ ! -f "$repo_yml" ]]; then
+    printf 'fallout: skip %s — not initialized\n' "$repo_path"
+    return 0
+  fi
+
+  yymmdd=$(yymmdd_from_today "$today")
+  note_path="${repo_path}/fallout/notes/${yymmdd}-${slot}.md"
+  if [[ -f "$note_path" ]]; then
+    word=$(ruby_yaml note_word "$note_path")
+    open_diagnosis=$(ruby_yaml open_diagnosis_value "$repo_yml")
+    if [[ "$word" == "quiet" ]]; then
+      printf 'fallout: skip %s — slot already stamped\n' "$repo_path"
+      return 0
+    fi
+    if [[ "$word" == "suspicious" && "$open_diagnosis" == "$note_path" ]]; then
+      printf 'fallout: skip %s — slot already stamped\n' "$repo_path"
+      return 0
+    fi
+    if [[ "$word" == "suspicious" ]]; then
+      state=$(ruby_yaml progress_pid_state "$repo_yml")
+      case "$state" in
+        absent) ;;
+        pid:*)
+          pid=${state#pid:}
+          if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null; then
+            printf 'fallout: skip %s — in progress\n' "$repo_path"
+            return 0
+          fi
+          printf 'fallout: %s — cleared a stale progress pid\n' "$repo_path"
+          ruby_yaml clear_progress_pid "$repo_yml"
+          ;;
+        stale)
+          printf 'fallout: %s — cleared a stale progress pid\n' "$repo_path"
+          ruby_yaml clear_progress_pid "$repo_yml"
+          ;;
+        *)
+          die "unexpected progress pid state for ${repo_path}: ${state}"
+          ;;
+      esac
+      CURRENT_PROGRESS_YML=$repo_yml
+      ruby_yaml set_progress_pid "$repo_yml" "$$"
+      printf 'fallout: %s — suspicious note\n' "$repo_path"
+      if ! open_diagnosis_workspace "$repo_path" "$repo_yml" "$yymmdd" "$slot" "$note_path"; then
+        printf 'fallout: %s — diagnosis workspace not opened; a later tick retries\n' "$repo_path"
+      fi
+      release_progress
+      return 0
+    fi
+  fi
+
+  state=$(ruby_yaml progress_pid_state "$repo_yml")
+  case "$state" in
+    absent)
+      ;;
+    pid:*)
+      pid=${state#pid:}
+      if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null; then
+        printf 'fallout: skip %s — in progress\n' "$repo_path"
+        return 0
+      fi
+      printf 'fallout: %s — cleared a stale progress pid\n' "$repo_path"
+      ruby_yaml clear_progress_pid "$repo_yml"
+      ;;
+    stale)
+      printf 'fallout: %s — cleared a stale progress pid\n' "$repo_path"
+      ruby_yaml clear_progress_pid "$repo_yml"
+      ;;
+    *)
+      die "unexpected progress pid state for ${repo_path}: ${state}"
+      ;;
+  esac
+
+  if ! preflight_repo "$repo_path"; then
+    printf 'fallout: skip %s — preflight failed; the next tick retries\n' "$repo_path"
+    return 0
+  fi
+
+  CURRENT_PROGRESS_YML=$repo_yml
+  ruby_yaml set_progress_pid "$repo_yml" "$$"
+
+  if ! trunk=$(ruby_yaml trunk_name "$repo_yml"); then
+    release_progress
+    retry_later "$repo_path" "delivery failed"
+    return 0
+  fi
+  if [[ ! "$trunk" =~ ^[A-Za-z0-9._/-]+$ || "$trunk" == *..* ]]; then
+    release_progress
+    retry_later "$repo_path" "delivery failed"
+    return 0
+  fi
+  fetch_status=0
+  fetch_trunk "$repo_path" "$trunk" || fetch_status=$?
+  if [[ "$fetch_status" -ne 0 ]]; then
+    release_progress
+    report_fetch_failure "$repo_path" "$trunk" "$fetch_status"
+    return 0
+  fi
+
+  author_count=0
+  if ! author_count=$(count_author_commits "$repo_path" "$trunk"); then
+    release_progress
+    retry_later "$repo_path" "could not read the author log"
+    return 0
+  fi
+  if [[ "$author_count" -eq 0 ]]; then
+    write_coordinator_quiet "$repo_path" "$yymmdd" "$slot" "no author commits on origin/${trunk} in the last 14 days"
+    release_progress
+    return 0
+  fi
+
+  if [[ "$QUERY_RAN" -eq 0 ]]; then
+    QUERY_RAN=1
+    QUERY_STATUS=0
+    run_shared_query "$repo_path" "$QUERY_SNAPSHOT_PATH" || QUERY_STATUS=$?
+  fi
+  if [[ "$QUERY_STATUS" -ne 0 ]]; then
+    release_progress
+    printf 'fallout: skip %s — queries failed; the slot is unstamped\n' "$repo_path"
+    return 0
+  fi
+
+  candidate=no
+  if ! candidate=$(ruby_yaml snapshot_is_candidate "$repo_yml" "$QUERY_SNAPSHOT_PATH"); then
+    release_progress
+    printf 'fallout: skip %s — queries failed; the slot is unstamped\n' "$repo_path"
+    return 0
+  fi
+  if [[ "$candidate" != "yes" ]]; then
+    write_coordinator_quiet "$repo_path" "$yymmdd" "$slot" "no candidate signal for this repo"
+    release_progress
+    return 0
+  fi
+
+  agent_status=0
+  run_orchestrator "$repo_path" "$yymmdd" "$slot" "$QUERY_SNAPSHOT_PATH" || agent_status=$?
+  classify_note "$repo_path" "$repo_yml" "$yymmdd" "$slot" "$note_path" "$agent_status"
+  release_progress
+  return 0
+}
+
+# FDA-scoped LaunchAgent executable: a private copy of bash (not /bin/bash).
+# TCC attributes Full Disk Access to this binary only — not every bash script.
+LAUNCHD_RUNNER="${FALLOUT_LAUNCHD_RUNNER:-${XDG_DATA_HOME:-$HOME/.local/share}/fallout/fallout-launchd}"
+LAUNCHD_PLIST="${FALLOUT_LAUNCHD_PLIST:-$HOME/Library/LaunchAgents/com.fallout.plist}"
+LAUNCHD_LABEL="com.fallout"
+# Apple Silicon: do not copy /bin/bash. It is x86_64+arm64e; keeping the
+# platform signature hits a launch constraint, and re-signing it hits the
+# preview arm64e ABI check. Homebrew bash is thin arm64. Ad-hoc re-signing as
+# com.fallout.launchd gives the copy a cdhash distinct from its source so the
+# FDA grant covers only this runner.
+LAUNCHD_RUNNER_IDENTIFIER="com.fallout.launchd"
+LAUNCHD_RUNNER_SOURCE="/opt/homebrew/bin/bash"
+
+resolve_launchd_template() {
+  local candidate dir
+  if [[ -n "${FALLOUT_LAUNCHD_TEMPLATE:-}" && -f "${FALLOUT_LAUNCHD_TEMPLATE}" ]]; then
+    printf '%s\n' "$FALLOUT_LAUNCHD_TEMPLATE"
+    return 0
+  fi
+  for candidate in \
+    "${SCRIPT_DIR}/../launchd/com.fallout.plist.template" \
+    "${HOME}/dots/launchd/com.fallout.plist.template"
+  do
+    if [[ -f "$candidate" ]]; then
+      dir=$(CDPATH= cd "$(dirname "$candidate")" && pwd)
+      printf '%s/%s\n' "$dir" "$(basename "$candidate")"
+      return 0
+    fi
+  done
+  return 1
+}
+
+launchd_agent_path() {
+  # Prefer mise ruby latest, Homebrew, user bins, then system.
+  local data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+  printf '%s' \
+    "${data_home}/mise/installs/ruby/latest/bin:/opt/homebrew/bin:/opt/homebrew/sbin:${HOME}/.local/bin:${HOME}/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+}
+
+write_launchd_plist() {
+  local template=$1
+  local dest=$2
+  local runner=$3
+  local fallout_bin=$4
+  local agent_path
+  local tmp
+
+  agent_path=$(launchd_agent_path)
+  mkdir -p "$(dirname "$dest")"
+  tmp=$(mktemp "${TMPDIR:-/tmp}/fallout-plist.XXXXXX")
+  # Portable placeholders — no machine-specific paths in the repo template.
+  sed \
+    -e "s|@HOME@|${HOME}|g" \
+    -e "s|@PATH@|${agent_path}|g" \
+    -e "s|@LAUNCHD_RUNNER@|${runner}|g" \
+    -e "s|@FALLOUT_BIN@|${fallout_bin}|g" \
+    "$template" >"$tmp"
+  mv "$tmp" "$dest"
+}
+
+launchd_runner_identifier() {
+  local runner=$1
+  [[ -x "$runner" ]] || return 1
+  # --verbose is required; plain --display omits the Identifier line.
+  codesign --display --verbose=2 "$runner" 2>&1 | sed -n 's/^Identifier=//p'
+}
+
+build_launchd_runner() {
+  local runner=$1
+  local bash_src=$2
+
+  mkdir -p "$(dirname "$runner")"
+  cp "$bash_src" "$runner"
+  chmod 755 "$runner"
+
+  codesign --remove-signature "$runner" >/dev/null 2>&1 || true
+  if ! codesign --force --sign - --identifier "$LAUNCHD_RUNNER_IDENTIFIER" "$runner" >/dev/null 2>&1; then
+    die "could not ad-hoc sign $runner (is codesign available?)"
+  fi
+  if ! codesign --verify "$runner" >/dev/null 2>&1; then
+    die "ad-hoc signature on $runner did not verify"
+  fi
+  # Catch an unrunnable runner here rather than at the next slot tick.
+  if ! "$runner" -c 'exit 0' >/dev/null 2>&1; then
+    die "runner $runner (from $bash_src) cannot execute after signing"
+  fi
+}
+
+reload_launchd_agent() {
+  local plist=$1
+  local uid
+  uid=$(id -u)
+  launchctl bootout "gui/${uid}/${LAUNCHD_LABEL}" 2>/dev/null || true
+  # Replace a stale symlink to the old repo plist with the generated file.
+  if [[ -L "$plist" ]]; then
+    rm -f "$plist"
+  fi
+  launchctl bootstrap "gui/${uid}" "$plist"
+}
+
+cmd_launchd_setup() {
+  local runner_dir
+  local bash_src
+  local open_settings=1
+  local do_reload=1
+  local runner_rebuilt=0
+  local template fallout_bin
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --no-open)
+        open_settings=0
+        shift
+        ;;
+      --no-reload)
+        do_reload=0
+        shift
+        ;;
+      -h|--help)
+        printf '%s\n' "Usage: fallout launchd-setup [--no-open] [--no-reload]"
+        return 0
+        ;;
+      *)
+        die "unknown launchd-setup option: $1"
+        ;;
+    esac
+  done
+
+  bash_src="$LAUNCHD_RUNNER_SOURCE"
+  if [[ ! -x "$bash_src" ]]; then
+    die "missing $bash_src (try: brew install bash)"
+  fi
+  if ! lipo -archs "$bash_src" 2>/dev/null | tr ' ' '\n' | grep -qx arm64; then
+    die "$bash_src must include an arm64 slice (Apple Silicon only)"
+  fi
+
+  if ! template=$(resolve_launchd_template); then
+    die "missing launchd plist template (expected launchd/com.fallout.plist.template)"
+  fi
+
+  runner_dir=$(dirname "$LAUNCHD_RUNNER")
+  mkdir -p "$runner_dir"
+  # Rebuilding changes the cdhash and revokes the Full Disk Access grant, so
+  # reuse an already correctly signed runner across repeat setup runs.
+  if [[ "$(launchd_runner_identifier "$LAUNCHD_RUNNER" 2>/dev/null)" == "$LAUNCHD_RUNNER_IDENTIFIER" ]]; then
+    runner_rebuilt=0
+  else
+    build_launchd_runner "$LAUNCHD_RUNNER" "$bash_src"
+    runner_rebuilt=1
+  fi
+
+  fallout_bin="${SCRIPT_DIR}/fallout"
+  if [[ -L "$LAUNCHD_PLIST" ]]; then
+    rm -f "$LAUNCHD_PLIST"
+  fi
+  write_launchd_plist "$template" "$LAUNCHD_PLIST" "$LAUNCHD_RUNNER" "$fallout_bin"
+
+  if [[ "$runner_rebuilt" -eq 1 ]]; then
+    printf 'fallout: launchd runner → %s (rebuilt, ad-hoc signed as %s)\n' \
+      "$LAUNCHD_RUNNER" "$LAUNCHD_RUNNER_IDENTIFIER"
+  else
+    printf 'fallout: launchd runner → %s (reused; Full Disk Access grant intact)\n' \
+      "$LAUNCHD_RUNNER"
+  fi
+  printf 'fallout: launchd plist  → %s\n' "$LAUNCHD_PLIST"
+  printf 'fallout: ProgramArguments:\n'
+  printf '  %s\n' "$LAUNCHD_RUNNER"
+  printf '  %s\n' "$fallout_bin"
+  printf '  run\n'
+  printf '\n'
+  printf 'Grant Full Disk Access to ONLY this binary (not /bin/bash):\n'
+  printf '  %s\n' "$LAUNCHD_RUNNER"
+  printf 'System Settings → Privacy & Security → Full Disk Access → +\n'
+  printf 'Then ⌘⇧G and paste the path above.\n'
+  if [[ "$runner_rebuilt" -eq 1 ]]; then
+    printf 'The runner was re-signed, so any previous grant no longer applies —\n'
+    printf 'remove the stale entry and re-add the path above.\n'
+  fi
+
+  if [[ "$do_reload" -eq 1 ]]; then
+    if reload_launchd_agent "$LAUNCHD_PLIST"; then
+      printf 'fallout: LaunchAgent %s reloaded\n' "$LAUNCHD_LABEL"
+    else
+      printf 'fallout: warning: could not bootstrap %s (load manually)\n' "$LAUNCHD_LABEL" >&2
+    fi
+  fi
+
+  if [[ "$open_settings" -eq 1 ]]; then
+    open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles" 2>/dev/null \
+      || open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension" 2>/dev/null \
+      || true
+  fi
+}
+
+cmd_init() {
+  local repo_root dir
+
+  repo_root=$(pwd) || die "could not resolve the current directory"
+  [[ "$repo_root" == /* ]] || die "current directory is not absolute: $repo_root"
+
+  dir="${repo_root}/fallout"
+  mkdir -p "${dir}/notes"
+  write_guide "${dir}/guide.md"
+  write_log "${dir}/log.md"
+  ruby_yaml ensure_repo_config "${dir}/config.yml"
+
+  mkdir -p "$CONFIG_DIR"
+  ruby_yaml ensure_global "$CONFIG_FILE"
+  ruby_yaml register_repo "$CONFIG_FILE" "$repo_root"
+  ensure_gitignore_entry "$GITIGNORE_GLOBAL"
+
+  printf 'fallout: initialized %s\n' "$repo_root"
+  printf 'fallout: registered in %s\n' "$CONFIG_FILE"
+}
+
+cmd_run() {
+  local today weekday hour minute repo_path
+
+  QUERY_SNAPSHOT_PATH=$(mktemp "${TMPDIR:-/tmp}/fallout-snapshot.XXXXXX") || die "could not create a query snapshot"
+  QUERY_RAN=0
+  QUERY_STATUS=0
+  trap cleanup_run EXIT
+  read -r today weekday hour minute <<<"$(parse_clock)"
+  if [[ -z "$today" || -z "$weekday" || -z "$hour" || -z "$minute" ]]; then
+    die "could not read the clock"
+  fi
+
+  while IFS= read -r repo_path || [[ -n "${repo_path:-}" ]]; do
+    [[ -z "$repo_path" ]] && continue
+    # Drop the previous repo's pid before the next one starts.
+    release_progress
+    consider_repo "$repo_path" "$today" "$weekday" "$hour" "$minute"
+  done < <(list_registered_repos)
+  release_progress
+}
+
+main() {
+  if [[ $# -lt 1 ]]; then
+    usage >&2
+    exit 1
+  fi
+
+  case "$1" in
+    -h|--help)
+      usage
+      ;;
+    init)
+      shift
+      cmd_init "$@"
+      ;;
+    run)
+      shift
+      cmd_run "$@"
+      ;;
+    launchd-setup)
+      shift
+      cmd_launchd_setup "$@"
+      ;;
+    *)
+      usage >&2
+      die "unknown command: $1"
+      ;;
+  esac
+}
+
+main "$@"

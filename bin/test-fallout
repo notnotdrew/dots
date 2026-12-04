@@ -1,0 +1,2462 @@
+#!/usr/bin/env bash
+# Harness for fallout init and run. Failures are recorded; the suite does
+# not exit on the first one. Tests set FALLOUT_CONFIG_DIR and FALLOUT_NOW
+# so they never touch the real home config.
+
+set -u
+
+SCRIPT_DIR=$(CDPATH= cd "$(dirname "$0")" && pwd)
+DOTS=$(CDPATH= cd "$SCRIPT_DIR/.." && pwd)
+FALLOUT="$DOTS/bin/fallout"
+YAML_HELPER="$DOTS/bin/lib/fallout_yaml.rb"
+DOCS_FILE="$DOTS/docs/fallout.md"
+
+TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/test-fallout.XXXXXX") || exit 1
+TEST_ROOT=$(CDPATH= cd "$TEST_ROOT" && pwd)
+
+cleanup() {
+  local pid
+  if [[ -n "${TEST_ROOT:-}" && -f "$TEST_ROOT/sleeper-pid" ]]; then
+    pid=$(cat "$TEST_ROOT/sleeper-pid")
+    if [[ -n "$pid" ]]; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
+  fi
+  if [[ -n "${TEST_ROOT:-}" ]]; then
+    rm -rf "$TEST_ROOT"
+  fi
+}
+trap cleanup EXIT HUP INT TERM
+
+tests_run=0
+tests_failed=0
+
+pass() {
+  printf '%s\n' "ok - $1"
+}
+
+fail() {
+  printf '%s\n' "not ok - $1"
+  if [[ $# -gt 1 ]]; then
+    shift
+    printf '%s\n' "$@"
+  fi
+  tests_failed=$((tests_failed + 1))
+}
+
+run_test() {
+  if [[ -n "${FALLOUT_TEST_FILTER:-}" ]]; then
+    case "$1" in
+      *"$FALLOUT_TEST_FILTER"*) ;;
+      *) return 0 ;;
+    esac
+  fi
+  tests_run=$((tests_run + 1))
+  "$@"
+}
+
+write_yaml_helpers() {
+  cat >"$TEST_ROOT/yaml_repo_count.rb" <<'RUBY'
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "yaml"
+
+path = ARGV.fetch(0)
+wanted = ARGV.fetch(1)
+data = YAML.load_file(path)
+repos = data.is_a?(Hash) ? (data["repos"] || data[:repos] || []) : []
+paths = Array(repos).map do |entry|
+  entry.is_a?(Hash) ? (entry["path"] || entry[:path]).to_s : entry.to_s
+end
+print paths.count { |repo_path| repo_path == wanted }
+RUBY
+
+  cat >"$TEST_ROOT/yaml_expect.rb" <<'RUBY'
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "yaml"
+
+path = ARGV.fetch(0)
+spec = ARGV.fetch(1)
+key_path, kind = spec.split("=", 2)
+keys = key_path.split(".")
+data = YAML.load_file(path)
+missing = false
+value = keys.reduce(data) do |current, key|
+  unless current.is_a?(Hash) && (current.key?(key) || current.key?(key.to_sym))
+    missing = true
+    break nil
+  end
+
+  current.key?(key) ? current[key] : current[key.to_sym]
+end
+
+ok =
+  case kind
+  when "absent"
+    missing
+  when "blank"
+    !missing && value.is_a?(String) && value.empty?
+  when /\Aint:(-?\d+)\z/
+    !missing && value.is_a?(Integer) && value == Regexp.last_match(1).to_i
+  when "bool:true"
+    !missing && value.equal?(true)
+  when "bool:false"
+    !missing && value.equal?(false)
+  when /\Astr:(.*)\z/
+    !missing && value.is_a?(String) && value == Regexp.last_match(1)
+  when /\Aarray:(.*)\z/
+    expected = Regexp.last_match(1).empty? ? [] : Regexp.last_match(1).split(",")
+    !missing && value.is_a?(Array) && value == expected
+  else
+    warn "unknown expect spec: #{spec}"
+    false
+  end
+
+unless ok
+  warn "expected #{spec} at #{key_path}, missing=#{missing} value=#{value.inspect} class=#{value.class}"
+  exit 1
+end
+RUBY
+
+  cat >"$TEST_ROOT/yaml_set_progress_pid.rb" <<'RUBY'
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "yaml"
+
+path = ARGV.fetch(0)
+pid = Integer(ARGV.fetch(1))
+data = YAML.load_file(path)
+data = {} unless data.is_a?(Hash)
+data["progress_pid"] = pid
+File.write(path, YAML.dump(data))
+RUBY
+}
+
+yaml_repo_occurrences() {
+  mise exec -- ruby "$TEST_ROOT/yaml_repo_count.rb" "$1" "$2"
+}
+
+yaml_expect() {
+  mise exec -- ruby "$TEST_ROOT/yaml_expect.rb" "$1" "$2"
+}
+
+yaml_set_progress_pid() {
+  mise exec -- ruby "$TEST_ROOT/yaml_set_progress_pid.rb" "$1" "$2"
+}
+
+files_match() {
+  cmp -s "$1" "$2"
+}
+
+make_repo() {
+  local repo_dir=$1
+  mkdir -p "$repo_dir"
+  git -C "$repo_dir" init -q
+  git -C "$repo_dir" config user.email "fixture@example.com"
+  git -C "$repo_dir" config user.name "Fixture Author"
+  git -C "$repo_dir" config commit.gpgsign false
+  printf '%s\n' "# fixture" >"$repo_dir/README.md"
+  git -C "$repo_dir" add README.md
+  git -C "$repo_dir" commit -q -m "fixture"
+  git -C "$repo_dir" branch -M main
+}
+
+run_init() {
+  local repo_dir=$1
+  local config_dir=$2
+  local gitignore_file=$3
+  (
+    cd "$repo_dir" || exit 1
+    export FALLOUT_CONFIG_DIR="$config_dir"
+    export FALLOUT_GITIGNORE_GLOBAL="$gitignore_file"
+    "$FALLOUT" init
+  )
+}
+
+install_query_stub() {
+  cat >"$TEST_ROOT/query_snapshot.rb" <<'RUBY'
+# frozen_string_literal: true
+
+require "yaml"
+
+repo = ARGV.fetch(0)
+out = ARGV.fetch(1)
+data = YAML.load_file(File.join(repo, "fallout", "config.yml"))
+pid = data["progress_pid"]
+version = data["version"]
+trunk = data["trunk"]
+line =
+  if pid.is_a?(Integer) && pid.positive? && version.is_a?(Integer) && trunk.is_a?(String)
+    "int:#{pid} version:#{version} trunk:#{trunk}"
+  else
+    "bad pid=#{pid.inspect} class=#{pid.class} version=#{version.inspect} trunk=#{trunk.inspect}"
+  end
+File.open(out, "a") { |file| file.puts line }
+RUBY
+
+  cat >"$TEST_ROOT/query-stub" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "\$1" >>"\$FALLOUT_QUERY_LOG"
+if [[ -n "\${FALLOUT_PID_SNAPSHOT:-}" ]]; then
+  mise exec -- ruby "$TEST_ROOT/query_snapshot.rb" "\$1" "\$FALLOUT_PID_SNAPSHOT"
+fi
+if [[ "\${FALLOUT_QUERY_STATUS:-0}" != "0" ]]; then
+  exit "\${FALLOUT_QUERY_STATUS}"
+fi
+if [[ -n "\${2:-}" ]]; then
+  if [[ -n "\${FALLOUT_QUERY_SNAPSHOT_BODY:-}" ]]; then
+    printf '%s\n' "\$FALLOUT_QUERY_SNAPSHOT_BODY" >"\$2"
+  else
+    printf '%s\n' "version: 1" "candidates: all" >"\$2"
+  fi
+fi
+exit 0
+EOF
+  chmod +x "$TEST_ROOT/query-stub"
+}
+
+install_herdr_mock() {
+  cat >"$TEST_ROOT/herdr-mock" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+log=${FALLOUT_HERDR_LOG:?}
+root=${FALLOUT_HERDR_ROOT:?}
+printf '%s\n' "$*" >>"$log"
+
+group=${1:-}
+action=${2:-}
+if [[ $# -ge 2 ]]; then
+  shift 2
+fi
+
+cwd=
+branch=
+workspace=
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --cwd)
+      [[ $# -ge 2 ]] || exit 1
+      cwd=$2
+      shift 2
+      ;;
+    --workspace)
+      [[ $# -ge 2 ]] || exit 1
+      workspace=$2
+      shift 2
+      ;;
+    --branch)
+      [[ $# -ge 2 ]] || exit 1
+      branch=$2
+      shift 2
+      ;;
+    --base)
+      [[ $# -ge 2 ]] || exit 1
+      shift 2
+      ;;
+    --path)
+      [[ $# -ge 2 ]] || exit 1
+      shift 2
+      ;;
+    --no-focus|--focus)
+      shift
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+
+plant_fallout() {
+  local checkout=$1
+  local repo=$2
+  local dest="${checkout}/fallout"
+  local plant=${FALLOUT_HERDR_PLANT:-}
+  case "$plant" in
+    copy)
+      if [[ -L "$dest" ]]; then
+        rm -f "$dest"
+      elif [[ -e "$dest" ]]; then
+        rm -rf "$dest"
+      fi
+      mkdir -p "$dest"
+      printf '%s\n' 'copied-only' >"$dest/copied-only.txt"
+      ;;
+    symlink)
+      if [[ -L "$dest" ]]; then
+        rm -f "$dest"
+      elif [[ -e "$dest" ]]; then
+        rm -rf "$dest"
+      fi
+      ln -s "${repo}/fallout" "$dest"
+      ;;
+  esac
+}
+
+if [[ "$group" == "worktree" && "$action" == "create" ]]; then
+  [[ -n "$cwd" && -n "$branch" ]] || exit 1
+  slug=$(printf '%s' "$cwd" | tr '/:' '__')
+  state="${root}/state/${slug}"
+  branch_slug=${branch//\//-}
+  checkout="${root}/checkouts/${slug}/${branch_slug}"
+  mkdir -p "$state" "$checkout"
+  printf '%s\n' "$branch" >"$state/branch"
+  printf '%s\n' "$checkout" >"$state/path"
+  printf '%s\n' "w${slug}" >"$state/workspace"
+  plant_fallout "$checkout" "$cwd"
+  status=${FALLOUT_HERDR_CREATE_STATUS:-0}
+  if [[ "$status" == "0" ]]; then
+    printf '{"result":{"workspace":{"workspace_id":"w%s"},"worktree":{"path":"%s"}}}\n' "$slug" "$checkout"
+  else
+    printf '%s\n' '{"result":{"worktree":{"path":""}}}'
+  fi
+  exit "$status"
+fi
+
+if [[ "$group" == "worktree" && "$action" == "list" ]]; then
+  [[ -n "$cwd" ]] || exit 1
+  slug=$(printf '%s' "$cwd" | tr '/:' '__')
+  state="${root}/state/${slug}"
+  mode=${FALLOUT_HERDR_LIST:-match}
+  if [[ "$mode" == "empty" || ! -f "$state/branch" || ! -f "$state/path" ]]; then
+    printf '%s\n' '{"result":{"worktrees":[]}}'
+    exit 0
+  fi
+  listed_branch=$(cat "$state/branch")
+  listed_path=$(cat "$state/path")
+  listed_workspace=""
+  if [[ -f "$state/workspace" ]]; then
+    listed_workspace=$(cat "$state/workspace")
+  fi
+  printf '{"result":{"worktrees":[{"branch":"%s","path":"%s","open_workspace_id":"%s"}]}}\n' \
+    "$listed_branch" "$listed_path" "$listed_workspace"
+  exit 0
+fi
+
+if [[ "$group" == "pane" && "$action" == "list" ]]; then
+  [[ -n "$workspace" ]] || exit 1
+  found=""
+  for state_dir in "$root/state"/*; do
+    [[ -f "$state_dir/workspace" && -f "$state_dir/path" ]] || continue
+    if [[ "$(cat "$state_dir/workspace")" == "$workspace" ]]; then
+      found=$(cat "$state_dir/path")
+      break
+    fi
+  done
+  if [[ -z "$found" ]]; then
+    printf '%s\n' '{"result":{"panes":[]}}'
+    exit 0
+  fi
+  printf '{"result":{"panes":[{"pane_id":"%s:p1","cwd":"%s"}]}}\n' "$workspace" "$found"
+  exit 0
+fi
+
+if [[ "$group" == "pane" && "$action" == "run" ]]; then
+  printf '%s\n' '{"result":{}}'
+  exit 0
+fi
+
+if [[ "$group" == "agent" ]]; then
+  printf '%s\n' '{"result":{}}'
+  exit "${FALLOUT_HERDR_AGENT_STATUS:-0}"
+fi
+
+printf '%s\n' '{"result":{}}'
+exit 0
+EOF
+  chmod +x "$TEST_ROOT/herdr-mock"
+}
+
+install_agent_mock() {
+  cat >"$TEST_ROOT/agent-mock" <<'EOF'
+#!/usr/bin/env bash
+set -u
+
+record=${FALLOUT_AGENT_RECORD:?}
+mkdir -p "$record"
+count_file="$record/count"
+if [[ -f "$count_file" ]]; then
+  count=$(cat "$count_file")
+else
+  count=0
+fi
+count=$((count + 1))
+printf '%s\n' "$count" >"$count_file"
+printf '%s\n' "$PWD" >"$record/cwd-$count"
+printf '%s\n' "$#" >"$record/argc-$count"
+i=0
+for arg in "$@"; do
+  printf '%s' "$arg" >"$record/arg-$count-$i"
+  i=$((i + 1))
+done
+
+case "${FALLOUT_AGENT_WRITE:-}" in
+  quiet)
+    cat >"${FALLOUT_AGENT_NOTE:?}" <<'NOTE'
+quiet
+Rechecked the faults from the last two weeks of commits.
+Still watching a timeout that predates those commits.
+Nothing new is fallout.
+NOTE
+    printf '%s\n' 'quiet-watchlist' >"${FALLOUT_AGENT_LOG_FILE:?}"
+    ;;
+  suspicious)
+    cat >"${FALLOUT_AGENT_NOTE:?}" <<'NOTE'
+suspicious
+Claim: checkout totals raise after the 12/1 export change.
+Honeybadger 12345 started after that commit.
+The backtrace is the file that commit touched.
+NOTE
+    printf '%s\n' 'suspicious-watchlist' >"${FALLOUT_AGENT_LOG_FILE:?}"
+    ;;
+  rejected)
+    printf '%s\n' 'not a kept word' >"${FALLOUT_AGENT_NOTE:?}"
+    printf '%s\n' 'rejected-watchlist' >"${FALLOUT_AGENT_LOG_FILE:?}"
+    ;;
+esac
+exit "${FALLOUT_AGENT_STATUS:-0}"
+EOF
+  chmod +x "$TEST_ROOT/agent-mock"
+}
+
+reset_run_env() {
+  RUN_QUERIES=
+  RUN_QUERY_LOG=
+  RUN_QUERY_STATUS=
+  RUN_QUERY_SNAPSHOT_BODY=
+  RUN_PID_SNAPSHOT=
+  RUN_PREFLIGHT=
+  RUN_HERDR_LOG=
+  RUN_HERDR_CREATE_STATUS=
+  RUN_HERDR_LIST=
+  RUN_HERDR_PLANT=
+  RUN_HERDR_AGENT_STATUS=
+  RUN_AGENT=
+  RUN_AGENT_RECORD=
+  RUN_AGENT_STATUS=
+  RUN_AGENT_WRITE=
+  RUN_AGENT_NOTE=
+  RUN_AGENT_LOG_FILE=
+  RUN_GH_LOG=
+}
+
+bare_origin_for() {
+  printf '%s.origin.git' "$1"
+}
+
+attach_bare_origin() {
+  local repo_dir=$1
+  local origin
+  origin=$(bare_origin_for "$repo_dir")
+  git -C "$repo_dir" config commit.gpgsign false || return 1
+  if [[ ! -d "$origin" ]]; then
+    git init -q --bare "$origin" || return 1
+    git -C "$origin" symbolic-ref HEAD refs/heads/main || return 1
+    git -C "$origin" config commit.gpgsign false || return 1
+  fi
+  if ! git -C "$repo_dir" remote get-url origin >/dev/null 2>&1; then
+    git -C "$repo_dir" remote add origin "$origin" || return 1
+  fi
+  git -C "$repo_dir" push -q origin main
+}
+
+prepare_registered_repo() {
+  local repo_dir=$1
+  local config_dir=$2
+  local gitignore_file="$config_dir/gitignore"
+  local out status
+  mkdir -p "$config_dir"
+  if [[ ! -f "$gitignore_file" ]]; then
+    printf '%s\n' '# keep' >"$gitignore_file"
+  fi
+  if [[ ! -e "$repo_dir/.git" ]]; then
+    make_repo "$repo_dir"
+  fi
+  out=$(run_init "$repo_dir" "$config_dir" "$gitignore_file" 2>&1)
+  status=$?
+  if [[ "$status" -ne 0 ]]; then
+    printf 'prepare_registered_repo failed (%s): %s\n' "$status" "$out" >&2
+    return "$status"
+  fi
+  if ! attach_bare_origin "$repo_dir"; then
+    printf 'prepare_registered_repo failed to attach origin\n' >&2
+    return 1
+  fi
+}
+
+prepare_registered_plain_dir() {
+  local repo_dir=$1
+  local config_dir=$2
+  local gitignore_file="$config_dir/gitignore"
+  local out status
+  mkdir -p "$config_dir" "$repo_dir"
+  if [[ ! -f "$gitignore_file" ]]; then
+    printf '%s\n' '# keep' >"$gitignore_file"
+  fi
+  out=$(run_init "$repo_dir" "$config_dir" "$gitignore_file" 2>&1)
+  status=$?
+  if [[ "$status" -ne 0 ]]; then
+    printf 'prepare_registered_plain_dir failed (%s): %s\n' "$status" "$out" >&2
+    return "$status"
+  fi
+}
+
+invoke_run() {
+  local config_dir=$1
+  local now=$2
+  local out_file=$3
+  (
+    cd "$TEST_ROOT" || exit 1
+    export FALLOUT_CONFIG_DIR="$config_dir"
+    export FALLOUT_NOW="$now"
+    export FALLOUT_GITIGNORE_GLOBAL="$TEST_ROOT/gitignore-unused"
+    export FALLOUT_CURSOR_PROJECTS="$TEST_ROOT/cursor-projects"
+    if [[ -n "${RUN_QUERIES:-}" ]]; then
+      export FALLOUT_QUERIES="$RUN_QUERIES"
+    else
+      export FALLOUT_QUERIES="$TEST_ROOT/query-stub"
+    fi
+    if [[ -n "${RUN_QUERY_LOG:-}" ]]; then
+      export FALLOUT_QUERY_LOG="$RUN_QUERY_LOG"
+    else
+      export FALLOUT_QUERY_LOG="$TEST_ROOT/query-log-unused"
+    fi
+    if [[ -n "${RUN_QUERY_STATUS:-}" ]]; then
+      export FALLOUT_QUERY_STATUS="$RUN_QUERY_STATUS"
+    else
+      unset FALLOUT_QUERY_STATUS
+    fi
+    if [[ -n "${RUN_QUERY_SNAPSHOT_BODY:-}" ]]; then
+      export FALLOUT_QUERY_SNAPSHOT_BODY="$RUN_QUERY_SNAPSHOT_BODY"
+    else
+      unset FALLOUT_QUERY_SNAPSHOT_BODY
+    fi
+    if [[ -n "${RUN_PID_SNAPSHOT:-}" ]]; then
+      export FALLOUT_PID_SNAPSHOT="$RUN_PID_SNAPSHOT"
+    else
+      unset FALLOUT_PID_SNAPSHOT
+    fi
+    if [[ -n "${RUN_PREFLIGHT:-}" ]]; then
+      export FALLOUT_PREFLIGHT_FIXTURE="$RUN_PREFLIGHT"
+    else
+      unset FALLOUT_PREFLIGHT_FIXTURE
+    fi
+    if [[ ! -x "$TEST_ROOT/herdr-mock" ]]; then
+      printf 'herdr mock is not executable\n' >&2
+      exit 1
+    fi
+    mkdir -p "$TEST_ROOT/herdr-worktrees"
+    export FALLOUT_HERDR="$TEST_ROOT/herdr-mock"
+    export FALLOUT_HERDR_ROOT="$TEST_ROOT/herdr-worktrees"
+    if [[ -n "${RUN_HERDR_LOG:-}" ]]; then
+      export FALLOUT_HERDR_LOG="$RUN_HERDR_LOG"
+    else
+      export FALLOUT_HERDR_LOG="$TEST_ROOT/herdr-default.log"
+    fi
+    if [[ -n "${RUN_HERDR_CREATE_STATUS:-}" ]]; then
+      export FALLOUT_HERDR_CREATE_STATUS="$RUN_HERDR_CREATE_STATUS"
+    else
+      unset FALLOUT_HERDR_CREATE_STATUS
+    fi
+    if [[ -n "${RUN_HERDR_LIST:-}" ]]; then
+      export FALLOUT_HERDR_LIST="$RUN_HERDR_LIST"
+    else
+      unset FALLOUT_HERDR_LIST
+    fi
+    if [[ -n "${RUN_HERDR_PLANT:-}" ]]; then
+      export FALLOUT_HERDR_PLANT="$RUN_HERDR_PLANT"
+    else
+      unset FALLOUT_HERDR_PLANT
+    fi
+    if [[ -n "${RUN_HERDR_AGENT_STATUS:-}" ]]; then
+      export FALLOUT_HERDR_AGENT_STATUS="$RUN_HERDR_AGENT_STATUS"
+    else
+      unset FALLOUT_HERDR_AGENT_STATUS
+    fi
+    if [[ ! -x "$TEST_ROOT/agent-mock" ]]; then
+      printf 'agent mock is not executable\n' >&2
+      exit 1
+    fi
+    export FALLOUT_AGENT="${RUN_AGENT:-$TEST_ROOT/agent-mock}"
+    if [[ -n "${RUN_AGENT_RECORD:-}" ]]; then
+      export FALLOUT_AGENT_RECORD="$RUN_AGENT_RECORD"
+    else
+      export FALLOUT_AGENT_RECORD="$TEST_ROOT/agent-record-unused"
+    fi
+    if [[ -n "${RUN_AGENT_STATUS:-}" ]]; then
+      export FALLOUT_AGENT_STATUS="$RUN_AGENT_STATUS"
+    else
+      unset FALLOUT_AGENT_STATUS
+    fi
+    if [[ -n "${RUN_AGENT_WRITE:-}" ]]; then
+      export FALLOUT_AGENT_WRITE="$RUN_AGENT_WRITE"
+    else
+      unset FALLOUT_AGENT_WRITE
+    fi
+    if [[ -n "${RUN_AGENT_NOTE:-}" ]]; then
+      export FALLOUT_AGENT_NOTE="$RUN_AGENT_NOTE"
+    else
+      unset FALLOUT_AGENT_NOTE
+    fi
+    if [[ -n "${RUN_AGENT_LOG_FILE:-}" ]]; then
+      export FALLOUT_AGENT_LOG_FILE="$RUN_AGENT_LOG_FILE"
+    else
+      unset FALLOUT_AGENT_LOG_FILE
+    fi
+    if [[ -n "${RUN_GH_LOG:-}" ]]; then
+      export FALLOUT_GH_LOG="$RUN_GH_LOG"
+      export PATH="$TEST_ROOT/gh-bin:${PATH}"
+      command -v gh >"${RUN_GH_LOG}.which"
+    else
+      unset FALLOUT_GH_LOG
+    fi
+    unset FALLOUT_REPO
+    "$FALLOUT" run
+  ) >"$out_file" 2>&1
+}
+
+path_count_in_log() {
+  local log=$1
+  local path=$2
+  local count
+  if [[ ! -f "$log" ]]; then
+    printf '0'
+    return 0
+  fi
+  count=$(grep -F -x -c -- "$path" "$log" || true)
+  printf '%s' "$count"
+}
+
+use_query_stub() {
+  local log=$1
+  local snapshot=${2:-}
+  RUN_QUERIES="$TEST_ROOT/query-stub"
+  RUN_QUERY_LOG="$log"
+  RUN_PID_SNAPSHOT="$snapshot"
+}
+
+use_agent_mock() {
+  local record=$1
+  RUN_AGENT="$TEST_ROOT/agent-mock"
+  RUN_AGENT_RECORD="$record"
+}
+
+agent_invocation_count() {
+  local record=$1
+  local count
+  if [[ ! -f "$record/count" ]]; then
+    printf '0'
+    return 0
+  fi
+  count=$(cat "$record/count")
+  printf '%s' "$count"
+}
+
+agent_has_flag() {
+  local record=$1
+  local n=$2
+  local flag=$3
+  local argc i
+  if [[ ! -f "$record/argc-$n" ]]; then
+    return 1
+  fi
+  argc=$(cat "$record/argc-$n")
+  i=0
+  while [[ "$i" -lt "$argc" ]]; do
+    if [[ "$(cat "$record/arg-$n-$i")" == "$flag" ]]; then
+      return 0
+    fi
+    i=$((i + 1))
+  done
+  return 1
+}
+
+agent_argv_forbidden() {
+  local record=$1
+  local n=$2
+  local argc i
+  if [[ ! -f "$record/argc-$n" ]]; then
+    return 1
+  fi
+  argc=$(cat "$record/argc-$n")
+  i=0
+  while [[ "$i" -lt "$argc" ]]; do
+    if grep -F -q -e '--yolo' -e '--force' "$record/arg-$n-$i"; then
+      return 0
+    fi
+    i=$((i + 1))
+  done
+  return 1
+}
+
+advance_bare_branch() {
+  local repo_dir=$1
+  local branch=$2
+  local origin side
+  origin=$(bare_origin_for "$repo_dir")
+  side=$(mktemp -d "${TEST_ROOT}/side.XXXXXX") || return 1
+  git clone -q "$origin" "$side" || return 1
+  git -C "$side" config user.email "fixture@example.com" || return 1
+  git -C "$side" config user.name "Fixture Author" || return 1
+  git -C "$side" config commit.gpgsign false || return 1
+  git -C "$side" checkout -q "$branch" || return 1
+  printf '%s\n' "advance ${branch}" >>"$side/README.md" || return 1
+  git -C "$side" add README.md || return 1
+  git -C "$side" commit -q -m "advance ${branch}" || return 1
+  git -C "$side" push -q origin "HEAD:${branch}" || return 1
+  git -C "$side" rev-parse HEAD
+}
+
+worktree_from_output() {
+  local out=$1
+  local repo=$2
+  local prefix="fallout: ${repo} — worktree "
+  local line
+  line=$(grep -F "$prefix" "$out" | tail -n 1 || true)
+  if [[ -z "$line" ]]; then
+    printf ''
+    return 0
+  fi
+  printf '%s' "${line#"$prefix"}"
+}
+
+application_status() {
+  local repo=$1
+  local line path
+  while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    path=${line:3}
+    case "$path" in
+      fallout|fallout/*) ;;
+      *) printf '%s\n' "$line" ;;
+    esac
+  done < <(git -C "$repo" status --porcelain)
+}
+
+install_gh_stub() {
+  mkdir -p "$TEST_ROOT/gh-bin"
+  cat >"$TEST_ROOT/gh-bin/gh" <<'EOF'
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "$*" >>"${FALLOUT_GH_LOG:?}"
+exit 99
+EOF
+  chmod +x "$TEST_ROOT/gh-bin/gh"
+}
+
+snapshot_launchd_path() {
+  local path=$1
+  if [[ -e "$path" || -L "$path" ]]; then
+    stat -f '%i %m %z' "$path"
+  else
+    printf '%s\n' missing
+  fi
+}
+
+runner_cdhash() {
+  codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'
+}
+
+# --- tests -------------------------------------------------------------------
+
+test_init_creates_files_registry_and_gitignore() {
+  local test_name="init creates guide, config, log, and notes; registers once; appends gitignore"
+  local config_dir="$TEST_ROOT/init-config"
+  local gitignore_file="$TEST_ROOT/init-gitignore"
+  local repo_dir="$TEST_ROOT/init-repo"
+  local out_file="$TEST_ROOT/init-out.txt"
+  local status problems count
+  local repo_yml global_yml
+
+  mkdir -p "$config_dir"
+  printf '%s\n' '# keep' >"$gitignore_file"
+  make_repo "$repo_dir"
+
+  run_init "$repo_dir" "$config_dir" "$gitignore_file" >"$out_file" 2>&1
+  status=$?
+
+  if [[ "$status" -ne 0 ]]; then
+    fail "$test_name" "expected exit 0, got $status" "output:" "$(cat "$out_file")"
+    return
+  fi
+
+  repo_yml="$repo_dir/fallout/config.yml"
+  global_yml="$config_dir/config.yml"
+  problems=""
+
+  if [[ ! -f "$repo_dir/fallout/guide.md" ]]; then
+    problems="${problems}missing guide.md"$'\n'
+  elif ! grep -F -q -- 'Look for production fallout from this repo'"'"'s own recent trunk commits.' "$repo_dir/fallout/guide.md"; then
+    problems="${problems}guide.md missing the fallout sentence"$'\n'
+  fi
+
+  if [[ ! -f "$repo_dir/fallout/log.md" ]]; then
+    problems="${problems}missing log.md"$'\n'
+  elif [[ ! -s "$repo_dir/fallout/log.md" ]]; then
+    problems="${problems}log.md is empty"$'\n'
+  fi
+
+  if [[ ! -d "$repo_dir/fallout/notes" ]]; then
+    problems="${problems}missing notes/"$'\n'
+  fi
+
+  if [[ ! -f "$repo_yml" ]]; then
+    problems="${problems}missing $repo_yml"$'\n'
+  else
+    if ! yaml_expect "$repo_yml" "version=int:1"; then
+      problems="${problems}expected version integer 1"$'\n'
+    fi
+    if ! yaml_expect "$repo_yml" "trunk=blank"; then
+      problems="${problems}expected trunk to be a blank string"$'\n'
+    fi
+    if ! yaml_expect "$repo_yml" "progress_pid=absent"; then
+      problems="${problems}expected progress_pid to be absent"$'\n'
+    fi
+    if ! yaml_expect "$repo_yml" "signals=absent"; then
+      problems="${problems}expected signals to be absent"$'\n'
+    fi
+  fi
+
+  if [[ ! -f "$global_yml" ]]; then
+    problems="${problems}missing $global_yml"$'\n'
+  else
+    if ! yaml_expect "$global_yml" "version=int:1"; then
+      problems="${problems}expected global version integer 1"$'\n'
+    fi
+    if ! yaml_expect "$global_yml" "defaults.runtime=str:cursor-cli"; then
+      problems="${problems}expected defaults.runtime string cursor-cli"$'\n'
+    fi
+    if ! yaml_expect "$global_yml" "defaults.schedule.window_local=str:08:00-16:00"; then
+      problems="${problems}expected window string 08:00-16:00"$'\n'
+    fi
+    if ! yaml_expect "$global_yml" "defaults.schedule.days=array:mon,tue,wed,thu,fri"; then
+      problems="${problems}expected schedule days array weekdays"$'\n'
+    fi
+    if ! yaml_expect "$global_yml" "defaults.schedule.catch_up_missed_days=bool:false"; then
+      problems="${problems}expected catch_up_missed_days boolean false"$'\n'
+    fi
+    count=$(yaml_repo_occurrences "$global_yml" "$repo_dir" 2>/dev/null || printf '0')
+    if [[ "$count" != "1" ]]; then
+      problems="${problems}expected repos to contain absolute path exactly once, got count=$count: $repo_dir"$'\n'
+    fi
+  fi
+
+  printf '%s\n' '# keep' 'fallout/' >"$TEST_ROOT/expected-gitignore"
+  if ! files_match "$TEST_ROOT/expected-gitignore" "$gitignore_file"; then
+    problems="${problems}gitignore is not the pre-existing line followed by fallout/:$(cat "$gitignore_file")"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_init_is_idempotent() {
+  local test_name="second init keeps one registry entry, one gitignore line, and existing contents"
+  local config_dir="$TEST_ROOT/init-idem-config"
+  local gitignore_file="$TEST_ROOT/init-idem-gitignore"
+  local repo_dir="$TEST_ROOT/init-idem-repo"
+  local out_file="$TEST_ROOT/init-idem-out.txt"
+  local guide_sentence="Harbor lights stay on for this test."
+  local log_sentence="watch the checkout line"
+  local note_sentence="old slot stays"
+  local status problems count
+
+  mkdir -p "$config_dir"
+  printf '%s\n' '# keep' >"$gitignore_file"
+  make_repo "$repo_dir"
+  run_init "$repo_dir" "$config_dir" "$gitignore_file" >/dev/null 2>&1
+  printf '%s\n' "$guide_sentence" >"$repo_dir/fallout/guide.md"
+  printf '%s\n' "$log_sentence" >"$repo_dir/fallout/log.md"
+  printf '%s\n' "$note_sentence" >"$repo_dir/fallout/notes/old.md"
+
+  run_init "$repo_dir" "$config_dir" "$gitignore_file" >"$out_file" 2>&1
+  status=$?
+  problems=""
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$(cat "$repo_dir/fallout/guide.md")" != "$guide_sentence" ]]; then
+    problems="${problems}second init replaced guide.md"$'\n'
+  fi
+  if [[ "$(cat "$repo_dir/fallout/log.md")" != "$log_sentence" ]]; then
+    problems="${problems}second init replaced log.md"$'\n'
+  fi
+  if [[ "$(cat "$repo_dir/fallout/notes/old.md")" != "$note_sentence" ]]; then
+    problems="${problems}second init replaced notes"$'\n'
+  fi
+  count=$(yaml_repo_occurrences "$config_dir/config.yml" "$repo_dir" 2>/dev/null || printf '0')
+  if [[ "$count" != "1" ]]; then
+    problems="${problems}expected one registry entry, got $count"$'\n'
+  fi
+  printf '%s\n' '# keep' 'fallout/' >"$TEST_ROOT/expected-idem-gitignore"
+  if ! files_match "$TEST_ROOT/expected-idem-gitignore" "$gitignore_file"; then
+    problems="${problems}second init duplicated the gitignore line"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_docs_manual_step_and_script_silence() {
+  local test_name="docs name the dots-private symlink step; the script does not"
+  local problems=""
+
+  if [[ ! -f "$DOCS_FILE" ]]; then
+    fail "$test_name" "missing $DOCS_FILE"
+    return
+  fi
+  if ! grep -F -q -- 'Move `fallout/` into `~/dots-private` and replace the checkout path with a symlink.' "$DOCS_FILE"; then
+    problems="${problems}docs do not say to move fallout/ into ~/dots-private and replace the checkout path with a symlink"$'\n'
+  fi
+  if grep -F -q -- 'dots-private' "$FALLOUT"; then
+    problems="${problems}bin/fallout contains dots-private"$'\n'
+  fi
+  if grep -F -q -- 'dots-private' "$YAML_HELPER"; then
+    problems="${problems}bin/lib/fallout_yaml.rb contains dots-private"$'\n'
+  fi
+  if ! grep -F -q -- 'The checkout is the registered directory plus `.drew-fallout-<yymmdd>-<slot>`.' "$DOCS_FILE"; then
+    problems="${problems}docs do not say the checkout sits beside the registered directory"$'\n'
+  fi
+  if ! grep -F -q -- 'The create passes `--path` and `--no-focus`.' "$DOCS_FILE"; then
+    problems="${problems}docs do not say the create passes --path and --no-focus"$'\n'
+  fi
+  if ! grep -F -q -- 'The mapper is `agent -p --trust` in the registered checkout. It does not open Herdr.' "$DOCS_FILE"; then
+    problems="${problems}docs do not say the scan is headless"$'\n'
+  fi
+  if ! grep -F -q -- 'It is `agent -p` with `--trust`, so a headless run can write the note.' "$DOCS_FILE"; then
+    problems="${problems}docs do not say the orchestrator passes --trust"$'\n'
+  fi
+  if ! grep -F -q -- 'When a diagnosis workspace opens, the note is shown in the worktree pane with `bat --paging=never`, or with `cat` when `bat` is not on that pane'"'"'s PATH. A quiet slot is not shown.' "$DOCS_FILE"; then
+    problems="${problems}docs do not say a diagnosis note is shown with bat or cat"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_usage_on_missing_and_unknown_command() {
+  local test_name="missing and unknown commands print usage on stderr and exit non-zero"
+  local stdout_file="$TEST_ROOT/usage-stdout.txt"
+  local stderr_file="$TEST_ROOT/usage-stderr.txt"
+  local status problems=""
+
+  "$FALLOUT" >"$stdout_file" 2>"$stderr_file"
+  status=$?
+  if [[ "$status" -eq 0 ]]; then
+    problems="${problems}no-args expected non-zero"$'\n'
+  fi
+  if [[ -s "$stdout_file" ]]; then
+    problems="${problems}no-args wrote stdout"$'\n'
+  fi
+  if ! grep -F -q -- 'Usage: fallout <init|run|launchd-setup>' "$stderr_file"; then
+    problems="${problems}no-args missing usage"$'\n'
+  fi
+
+  : >"$stdout_file"
+  : >"$stderr_file"
+  "$FALLOUT" nope >"$stdout_file" 2>"$stderr_file"
+  status=$?
+  if [[ "$status" -eq 0 ]]; then
+    problems="${problems}unknown command expected non-zero"$'\n'
+  fi
+  if [[ -s "$stdout_file" ]]; then
+    problems="${problems}unknown command wrote stdout"$'\n'
+  fi
+  if ! grep -F -q -- 'Usage: fallout <init|run|launchd-setup>' "$stderr_file"; then
+    problems="${problems}unknown command missing usage"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "stderr:" "$(cat "$stderr_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_success_leaves_slot_unstamped_and_queries_again() {
+  local test_name="a successful query stub leaves the slot unstamped so the next tick queries again"
+  local config_dir="$TEST_ROOT/run-ok-config"
+  local repo_dir="$TEST_ROOT/run-ok-repo"
+  local log="$TEST_ROOT/run-ok-log"
+  local snapshot="$TEST_ROOT/run-ok-snapshot"
+  local out_file="$TEST_ROOT/run-ok-out.txt"
+  local herdr_log="$TEST_ROOT/run-ok-herdr"
+  local status count problems=""
+
+  reset_run_env
+  prepare_registered_repo "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  use_query_stub "$log" "$snapshot"
+  RUN_HERDR_LOG=$herdr_log
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  count=$(path_count_in_log "$log" "$repo_dir")
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}first run expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$count" != "1" ]]; then
+    problems="${problems}first run expected one query, got $count"$'\n'
+  fi
+  if [[ -e "$repo_dir/fallout/notes/261203-am.md" ]]; then
+    problems="${problems}query stub stamped the slot"$'\n'
+  fi
+  if [[ -s "$herdr_log" ]]; then
+    problems="${problems}query stub opened Herdr"$'\n'"$(cat "$herdr_log")"$'\n'
+  fi
+  if ! grep -F -q -- 'slot left unstamped' "$out_file"; then
+    problems="${problems}first run did not say the slot was left unstamped"$'\n'
+  fi
+  if [[ ! -f "$snapshot" ]] || ! grep -E -q '^int:[1-9][0-9]* version:1 trunk:$' "$snapshot"; then
+    problems="${problems}progress pid was not a positive integer during the query"$'\n'
+  fi
+  if ! yaml_expect "$repo_dir/fallout/config.yml" "progress_pid=absent"; then
+    problems="${problems}progress_pid was not cleared"$'\n'
+  fi
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  count=$(path_count_in_log "$log" "$repo_dir")
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}second run expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$count" != "2" ]]; then
+    problems="${problems}second run expected a second query, got $count"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_skips_when_quiet_note_exists() {
+  local test_name="a quiet slot note skips the scan"
+  local config_dir="$TEST_ROOT/run-skip-config"
+  local repo_dir="$TEST_ROOT/run-skip-repo"
+  local log="$TEST_ROOT/run-skip-log"
+  local out_file="$TEST_ROOT/run-skip-out.txt"
+  local note="$repo_dir/fallout/notes/261203-am.md"
+  local status count problems=""
+
+  reset_run_env
+  prepare_registered_repo "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  mkdir -p "$(dirname "$note")"
+  printf '%s\n' 'quiet' 'already looked' >"$note"
+  use_query_stub "$log"
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  count=$(path_count_in_log "$log" "$repo_dir")
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$count" != "0" ]]; then
+    problems="${problems}queries ran for a stamped slot, count=$count"$'\n'
+  fi
+  if ! grep -F -q -- 'slot already stamped' "$out_file"; then
+    problems="${problems}did not say the slot was already stamped"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_am_note_does_not_stamp_pm() {
+  local test_name="a morning note does not stamp the afternoon slot"
+  local config_dir="$TEST_ROOT/run-ampm-config"
+  local repo_dir="$TEST_ROOT/run-ampm-repo"
+  local log="$TEST_ROOT/run-ampm-log"
+  local out_file="$TEST_ROOT/run-ampm-out.txt"
+  local status count problems=""
+
+  reset_run_env
+  prepare_registered_repo "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  mkdir -p "$repo_dir/fallout/notes"
+  printf '%s\n' 'quiet' >"$repo_dir/fallout/notes/261203-am.md"
+  use_query_stub "$log"
+
+  invoke_run "$config_dir" "2026-12-03T14:00:00" "$out_file"
+  status=$?
+  count=$(path_count_in_log "$log" "$repo_dir")
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$count" != "1" ]]; then
+    problems="${problems}afternoon slot did not query, count=$count"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_query_failure_retries_on_the_next_tick() {
+  local test_name="a query failure leaves the slot unstamped so the next tick retries"
+  local config_dir="$TEST_ROOT/run-fail-config"
+  local repo_dir="$TEST_ROOT/run-fail-repo"
+  local log="$TEST_ROOT/run-fail-log"
+  local out_file="$TEST_ROOT/run-fail-out.txt"
+  local status count problems=""
+
+  reset_run_env
+  prepare_registered_repo "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  use_query_stub "$log"
+  RUN_QUERY_STATUS=1
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  count=$(path_count_in_log "$log" "$repo_dir")
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}first run expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$count" != "1" ]]; then
+    problems="${problems}first run expected one query, got $count"$'\n'
+  fi
+  if [[ -e "$repo_dir/fallout/notes/261203-am.md" ]]; then
+    problems="${problems}failed queries stamped the slot"$'\n'
+  fi
+  if ! grep -F -q -- 'queries failed; the slot is unstamped' "$out_file"; then
+    problems="${problems}did not say queries failed"$'\n'
+  fi
+
+  RUN_QUERY_STATUS=0
+  invoke_run "$config_dir" "2026-12-03T10:30:00" "$out_file"
+  status=$?
+  count=$(path_count_in_log "$log" "$repo_dir")
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}retry expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$count" != "2" ]]; then
+    problems="${problems}retry expected a second query, got $count"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_preflight_fixture_failure_retries_when_cleared() {
+  local test_name="a preflight fixture failure retries when cleared"
+  local config_dir="$TEST_ROOT/run-pre-config"
+  local repo_dir="$TEST_ROOT/run-pre-repo"
+  local log="$TEST_ROOT/run-pre-log"
+  local out_file="$TEST_ROOT/run-pre-out.txt"
+  local status count problems=""
+
+  reset_run_env
+  prepare_registered_repo "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  use_query_stub "$log"
+  RUN_PREFLIGHT=fail
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  count=$(path_count_in_log "$log" "$repo_dir")
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}first run expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$count" != "0" ]]; then
+    problems="${problems}preflight failure queried, count=$count"$'\n'
+  fi
+  if ! grep -F -q -- 'preflight failed' "$out_file"; then
+    problems="${problems}did not say preflight failed"$'\n'
+  fi
+
+  RUN_PREFLIGHT=
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  count=$(path_count_in_log "$log" "$repo_dir")
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}retry expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$count" != "1" ]]; then
+    problems="${problems}retry expected one query, got $count"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_live_pid_blocks_queries() {
+  local test_name="a live progress_pid blocks queries and stays in the config"
+  local config_dir="$TEST_ROOT/run-live-config"
+  local repo_dir="$TEST_ROOT/run-live-repo"
+  local log="$TEST_ROOT/run-live-log"
+  local out_file="$TEST_ROOT/run-live-out.txt"
+  local repo_yml holder status count problems=""
+
+  reset_run_env
+  prepare_registered_repo "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  repo_yml="$repo_dir/fallout/config.yml"
+  sleep 120 &
+  holder=$!
+  printf '%s\n' "$holder" >"$TEST_ROOT/sleeper-pid"
+  yaml_set_progress_pid "$repo_yml" "$holder"
+  use_query_stub "$log"
+  RUN_QUERY_STATUS=0
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  count=$(path_count_in_log "$log" "$repo_dir")
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  rm -f "$TEST_ROOT/sleeper-pid"
+
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$count" != "0" ]]; then
+    problems="${problems}queries ran while the pid was alive, count=$count"$'\n'
+  fi
+  if [[ -e "$repo_dir/fallout/notes/261203-am.md" ]]; then
+    problems="${problems}live pid wrote the slot note"$'\n'
+  fi
+  if ! yaml_expect "$repo_yml" "progress_pid=int:$holder"; then
+    problems="${problems}live pid was not left as integer $holder"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_stale_pid_is_cleared_and_queries_run() {
+  local test_name="a dead progress_pid is cleared and queries run"
+  local config_dir="$TEST_ROOT/run-stale-config"
+  local repo_dir="$TEST_ROOT/run-stale-repo"
+  local log="$TEST_ROOT/run-stale-log"
+  local out_file="$TEST_ROOT/run-stale-out.txt"
+  local status count problems=""
+
+  reset_run_env
+  prepare_registered_repo "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  yaml_set_progress_pid "$repo_dir/fallout/config.yml" 999999
+  use_query_stub "$log"
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  count=$(path_count_in_log "$log" "$repo_dir")
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$count" != "1" ]]; then
+    problems="${problems}stale pid did not query, count=$count"$'\n'
+  fi
+  if ! grep -F -q -- 'cleared a stale progress pid' "$out_file"; then
+    problems="${problems}did not say a stale pid was cleared"$'\n'
+  fi
+  if ! yaml_expect "$repo_dir/fallout/config.yml" "progress_pid=absent"; then
+    problems="${problems}stale pid was not cleared after the run"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_skips_weekend_and_off_slot() {
+  local test_name="weekends and hours outside the slots skip without querying"
+  local config_dir="$TEST_ROOT/run-skipday-config"
+  local repo_dir="$TEST_ROOT/run-skipday-repo"
+  local log="$TEST_ROOT/run-skipday-log"
+  local out_file="$TEST_ROOT/run-skipday-out.txt"
+  local status count problems=""
+
+  reset_run_env
+  prepare_registered_repo "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  use_query_stub "$log"
+
+  invoke_run "$config_dir" "2026-12-05T10:00:00" "$out_file"
+  status=$?
+  count=$(path_count_in_log "$log" "$repo_dir")
+  if [[ "$status" -ne 0 || "$count" != "0" ]]; then
+    problems="${problems}Saturday morning queried or failed"$'\n'
+  fi
+  if ! grep -F -q -- 'not a weekday' "$out_file"; then
+    problems="${problems}Saturday did not say not a weekday"$'\n'
+  fi
+
+  invoke_run "$config_dir" "2026-12-03T09:59:00" "$out_file"
+  count=$(path_count_in_log "$log" "$repo_dir")
+  if [[ "$count" != "0" ]] || ! grep -F -q -- 'not a scan slot' "$out_file"; then
+    problems="${problems}09:59 queried or did not say not a scan slot"$'\n'
+  fi
+
+  invoke_run "$config_dir" "2026-12-03T12:00:00" "$out_file"
+  count=$(path_count_in_log "$log" "$repo_dir")
+  if [[ "$count" != "0" ]] || ! grep -F -q -- 'not a scan slot' "$out_file"; then
+    problems="${problems}12:00 queried or did not say not a scan slot"$'\n'
+  fi
+
+  invoke_run "$config_dir" "2026-12-03T13:59:00" "$out_file"
+  count=$(path_count_in_log "$log" "$repo_dir")
+  if [[ "$count" != "0" ]] || ! grep -F -q -- 'not a scan slot' "$out_file"; then
+    problems="${problems}13:59 queried or did not say not a scan slot"$'\n'
+  fi
+
+  invoke_run "$config_dir" "2026-12-03T16:00:00" "$out_file"
+  count=$(path_count_in_log "$log" "$repo_dir")
+  if [[ "$count" != "0" ]] || ! grep -F -q -- 'not a scan slot' "$out_file"; then
+    problems="${problems}16:00 queried or did not say not a scan slot"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_slot_edges_query() {
+  local test_name="10:00, 11:30, 14:00, and 15:30 are inside the slots"
+  local config_dir="$TEST_ROOT/run-edges-config"
+  local repo_dir="$TEST_ROOT/run-edges-repo"
+  local log="$TEST_ROOT/run-edges-log"
+  local out_file="$TEST_ROOT/run-edges-out.txt"
+  local now count problems=""
+
+  reset_run_env
+  prepare_registered_repo "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  use_query_stub "$log"
+
+  for now in 2026-12-03T10:00:00 2026-12-03T11:30:00 2026-12-03T14:00:00 2026-12-03T15:30:00; do
+    : >"$log"
+    invoke_run "$config_dir" "$now" "$out_file"
+    count=$(path_count_in_log "$log" "$repo_dir")
+    if [[ "$count" != "1" ]]; then
+      problems="${problems}${now} did not query, count=$count"$'\n'
+    fi
+  done
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_two_repos_queries_only_the_unstamped_one() {
+  local test_name="two repos: only the unstamped slot is queried"
+  local config_dir="$TEST_ROOT/run-two-config"
+  local repo_a="$TEST_ROOT/run-two-a"
+  local repo_b="$TEST_ROOT/run-two-b"
+  local log="$TEST_ROOT/run-two-log"
+  local out_file="$TEST_ROOT/run-two-out.txt"
+  local status count_a count_b problems=""
+
+  reset_run_env
+  prepare_registered_repo "$repo_a" "$config_dir" || {
+    fail "$test_name" "prepare a failed"
+    return
+  }
+  prepare_registered_repo "$repo_b" "$config_dir" || {
+    fail "$test_name" "prepare b failed"
+    return
+  }
+  mkdir -p "$repo_a/fallout/notes"
+  printf '%s\n' 'quiet' >"$repo_a/fallout/notes/261203-am.md"
+  use_query_stub "$log"
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  count_a=$(path_count_in_log "$log" "$repo_a")
+  count_b=$(path_count_in_log "$log" "$repo_b")
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$count_a" != "0" ]]; then
+    problems="${problems}stamped repo was queried"$'\n'
+  fi
+  if [[ "$count_b" != "1" ]]; then
+    problems="${problems}unstamped repo was not queried, count=$count_b"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_plain_directory_fails_preflight() {
+  local test_name="a registered plain directory fails preflight"
+  local config_dir="$TEST_ROOT/run-plain-config"
+  local repo_dir="$TEST_ROOT/run-plain-dir"
+  local log="$TEST_ROOT/run-plain-log"
+  local out_file="$TEST_ROOT/run-plain-out.txt"
+  local status count problems=""
+
+  reset_run_env
+  prepare_registered_plain_dir "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  use_query_stub "$log"
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  count=$(path_count_in_log "$log" "$repo_dir")
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$count" != "0" ]]; then
+    problems="${problems}plain directory was queried"$'\n'
+  fi
+  if ! grep -F -q -- 'preflight failed' "$out_file"; then
+    problems="${problems}did not say preflight failed"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_without_origin_retries_until_origin_exists() {
+  local test_name="a missing origin retries until origin exists"
+  local config_dir="$TEST_ROOT/run-origin-config"
+  local repo_dir="$TEST_ROOT/run-origin-repo"
+  local log="$TEST_ROOT/run-origin-log"
+  local out_file="$TEST_ROOT/run-origin-out.txt"
+  local status count problems=""
+
+  reset_run_env
+  mkdir -p "$config_dir"
+  printf '%s\n' '# keep' >"$config_dir/gitignore"
+  make_repo "$repo_dir"
+  run_init "$repo_dir" "$config_dir" "$config_dir/gitignore" >/dev/null
+  use_query_stub "$log"
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  count=$(path_count_in_log "$log" "$repo_dir")
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}first run expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$count" != "0" ]]; then
+    problems="${problems}missing origin queried"$'\n'
+  fi
+  if ! grep -E -q 'could not fetch origin|missing origin/main' "$out_file"; then
+    problems="${problems}did not mention the missing origin"$'\n'
+  fi
+
+  attach_bare_origin "$repo_dir" || {
+    fail "$test_name" "attach origin failed"
+    return
+  }
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  count=$(path_count_in_log "$log" "$repo_dir")
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}retry expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$count" != "1" ]]; then
+    problems="${problems}retry expected one query, got $count"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_fetches_trunk_on_a_quiet_scan() {
+  local test_name="a quiet scan fetches origin/main"
+  local config_dir="$TEST_ROOT/run-fetch-config"
+  local repo_dir="$TEST_ROOT/run-fetch-repo"
+  local out_file="$TEST_ROOT/run-fetch-out.txt"
+  local agent_record="$TEST_ROOT/run-fetch-record"
+  local herdr_log="$TEST_ROOT/run-fetch-herdr"
+  local before after status problems=""
+
+  reset_run_env
+  prepare_registered_repo "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  before=$(git -C "$repo_dir" rev-parse origin/main)
+  after=$(advance_bare_branch "$repo_dir" main) || {
+    fail "$test_name" "advance failed"
+    return
+  }
+  use_agent_mock "$agent_record"
+  RUN_AGENT_WRITE=quiet
+  RUN_AGENT_NOTE="$repo_dir/fallout/notes/261203-am.md"
+  RUN_AGENT_LOG_FILE="$repo_dir/fallout/log.md"
+  RUN_HERDR_LOG=$herdr_log
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$(git -C "$repo_dir" rev-parse origin/main)" != "$after" ]]; then
+    problems="${problems}did not fetch the advanced origin/main (before=$before after=$after)"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_quiet_note_stamps_the_slot_without_herdr() {
+  local test_name="a quiet note stamps the slot, the next run skips, and Herdr stays closed"
+  local config_dir="$TEST_ROOT/run-quiet-config"
+  local repo_dir="$TEST_ROOT/run-quiet-repo"
+  local out_file="$TEST_ROOT/run-quiet-out.txt"
+  local agent_record="$TEST_ROOT/run-quiet-record"
+  local herdr_log="$TEST_ROOT/run-quiet-herdr"
+  local gh_log="$TEST_ROOT/run-quiet-gh.log"
+  local note="$repo_dir/fallout/notes/261203-am.md"
+  local log_file="$repo_dir/fallout/log.md"
+  local guide="${repo_dir}/fallout/guide.md"
+  local cwd argc status problems=""
+
+  reset_run_env
+  prepare_registered_repo "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  use_agent_mock "$agent_record"
+  RUN_AGENT_WRITE=quiet
+  RUN_AGENT_NOTE=$note
+  RUN_AGENT_LOG_FILE=$log_file
+  RUN_HERDR_LOG=$herdr_log
+  RUN_GH_LOG=$gh_log
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  cwd=$(cat "$agent_record/cwd-1" 2>/dev/null || true)
+  argc=$(cat "$agent_record/argc-1" 2>/dev/null || true)
+
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}first run expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$(agent_invocation_count "$agent_record")" != "1" ]]; then
+    problems="${problems}first run expected the agent once"$'\n'
+  fi
+  if [[ "$cwd" != "$repo_dir" ]]; then
+    problems="${problems}agent cwd is not the registered checkout (cwd=$cwd)"$'\n'
+  fi
+  if [[ "$(cat "$agent_record/arg-1-0" 2>/dev/null || true)" != "-p" ]]; then
+    problems="${problems}first argument is not -p"$'\n'
+  fi
+  if ! agent_has_flag "$agent_record" 1 --trust; then
+    problems="${problems}scan agent was not passed --trust"$'\n'
+  fi
+  if agent_argv_forbidden "$agent_record" 1; then
+    problems="${problems}argv contains --yolo or --force"$'\n'
+  fi
+  if [[ ! -f "$agent_record/arg-1-1" ]]; then
+    problems="${problems}prompt was not recorded"$'\n'
+  else
+    if ! grep -F -q -- "$guide" "$agent_record/arg-1-1"; then
+      problems="${problems}prompt missing the registered guide path"$'\n'
+    fi
+    if ! grep -F -q -- "$log_file" "$agent_record/arg-1-1"; then
+      problems="${problems}prompt missing the registered log path"$'\n'
+    fi
+    if ! grep -F -q -- "$note" "$agent_record/arg-1-1"; then
+      problems="${problems}prompt missing the slot note path"$'\n'
+    fi
+    if ! grep -F -q -- "Follow pup-cli and honeybadger-cli." "$agent_record/arg-1-1"; then
+      problems="${problems}prompt missing pup and honeybadger"$'\n'
+    fi
+    if ! grep -F -q -- "It must not open a workspace." "$agent_record/arg-1-1"; then
+      problems="${problems}prompt missing the workspace sentence"$'\n'
+    fi
+  fi
+  if [[ -s "$herdr_log" ]]; then
+    problems="${problems}quiet scan opened Herdr"$'\n'"$(cat "$herdr_log")"$'\n'
+  fi
+  if ! grep -F -x -q -- "fallout: ${repo_dir} — quiet note" "$out_file"; then
+    problems="${problems}did not say quiet note"$'\n'
+  fi
+  if grep -F -q -- "showed the note" "$out_file"; then
+    problems="${problems}quiet scan showed the note"$'\n'
+  fi
+  if [[ "$(cat "$log_file")" != "quiet-watchlist" ]]; then
+    problems="${problems}log was not the quiet watchlist"$'\n'
+  fi
+  if [[ -s "$gh_log" ]]; then
+    problems="${problems}gh was executed"$'\n'"$(cat "$gh_log")"$'\n'
+  fi
+  if grep -E -q 'git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+commit|gh[[:space:]]+pr' "$FALLOUT"; then
+    problems="${problems}bin/fallout contains a git commit or gh pr call"$'\n'
+  fi
+
+  invoke_run "$config_dir" "2026-12-03T10:30:00" "$out_file"
+  status=$?
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}second run expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$(agent_invocation_count "$agent_record")" != "1" ]]; then
+    problems="${problems}second morning started the agent"$'\n'
+  fi
+  if ! grep -F -q -- "slot already stamped" "$out_file"; then
+    problems="${problems}second run did not say the slot was already stamped"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_quiet_morning_then_afternoon_runs() {
+  local test_name="a quiet morning still runs the afternoon slot"
+  local config_dir="$TEST_ROOT/run-quiet-pm-config"
+  local repo_dir="$TEST_ROOT/run-quiet-pm-repo"
+  local out_file="$TEST_ROOT/run-quiet-pm-out.txt"
+  local agent_record="$TEST_ROOT/run-quiet-pm-record"
+  local status problems=""
+
+  reset_run_env
+  prepare_registered_repo "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  use_agent_mock "$agent_record"
+  RUN_AGENT_WRITE=quiet
+  RUN_AGENT_NOTE="$repo_dir/fallout/notes/261203-am.md"
+  RUN_AGENT_LOG_FILE="$repo_dir/fallout/log.md"
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  RUN_AGENT_NOTE="$repo_dir/fallout/notes/261203-pm.md"
+  invoke_run "$config_dir" "2026-12-03T14:00:00" "$out_file"
+  status=$?
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}afternoon expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$(agent_invocation_count "$agent_record")" != "2" ]]; then
+    problems="${problems}afternoon did not start the agent, count=$(agent_invocation_count "$agent_record")"$'\n'
+  fi
+  if [[ ! -f "$repo_dir/fallout/notes/261203-pm.md" ]]; then
+    problems="${problems}afternoon note was not written"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_agent_failure_writes_nothing_and_retries() {
+  local test_name="an agent failure writes nothing and retries"
+  local config_dir="$TEST_ROOT/run-agent-fail-config"
+  local repo_dir="$TEST_ROOT/run-agent-fail-repo"
+  local out_file="$TEST_ROOT/run-agent-fail-out.txt"
+  local agent_record="$TEST_ROOT/run-agent-fail-record"
+  local status problems=""
+
+  reset_run_env
+  prepare_registered_repo "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  use_agent_mock "$agent_record"
+  RUN_AGENT_STATUS=1
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}first run expected exit 0, got $status"$'\n'
+  fi
+  if [[ -e "$repo_dir/fallout/notes/261203-am.md" ]]; then
+    problems="${problems}failed agent wrote a note"$'\n'
+  fi
+  if ! grep -F -q -- 'agent failed; the slot is unstamped' "$out_file"; then
+    problems="${problems}did not say the agent failed"$'\n'
+  fi
+
+  RUN_AGENT_STATUS=
+  RUN_AGENT_WRITE=quiet
+  RUN_AGENT_NOTE="$repo_dir/fallout/notes/261203-am.md"
+  RUN_AGENT_LOG_FILE="$repo_dir/fallout/log.md"
+  invoke_run "$config_dir" "2026-12-03T10:30:00" "$out_file"
+  if [[ "$(agent_invocation_count "$agent_record")" != "2" ]]; then
+    problems="${problems}retry did not start the agent again"$'\n'
+  fi
+  if [[ ! -f "$repo_dir/fallout/notes/261203-am.md" ]]; then
+    problems="${problems}retry did not write the note"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_rejected_note_is_deleted() {
+  local test_name="a note that is not quiet or suspicious is deleted"
+  local config_dir="$TEST_ROOT/run-reject-config"
+  local repo_dir="$TEST_ROOT/run-reject-repo"
+  local out_file="$TEST_ROOT/run-reject-out.txt"
+  local agent_record="$TEST_ROOT/run-reject-record"
+  local status problems=""
+
+  reset_run_env
+  prepare_registered_repo "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  use_agent_mock "$agent_record"
+  RUN_AGENT_WRITE=rejected
+  RUN_AGENT_NOTE="$repo_dir/fallout/notes/261203-am.md"
+  RUN_AGENT_LOG_FILE="$repo_dir/fallout/log.md"
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}expected exit 0, got $status"$'\n'
+  fi
+  if [[ -e "$repo_dir/fallout/notes/261203-am.md" ]]; then
+    problems="${problems}rejected note was kept"$'\n'
+  fi
+  if ! grep -F -q -- 'note rejected; the slot is unstamped' "$out_file"; then
+    problems="${problems}did not say the note was rejected"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_suspicious_note_opens_diagnosis_workspace() {
+  local test_name="a suspicious note opens a Herdr workspace and prompts diagnose"
+  local config_dir="$TEST_ROOT/run-sus-config"
+  local repo_dir="$TEST_ROOT/run-sus-repo"
+  local out_file="$TEST_ROOT/run-sus-out.txt"
+  local agent_record="$TEST_ROOT/run-sus-record"
+  local herdr_log="$TEST_ROOT/run-sus-herdr"
+  local note="$repo_dir/fallout/notes/261203-am.md"
+  local log_file="$repo_dir/fallout/log.md"
+  local wt cwd status problems="" shows
+
+  reset_run_env
+  prepare_registered_repo "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  use_agent_mock "$agent_record"
+  RUN_AGENT_WRITE=suspicious
+  RUN_AGENT_NOTE=$note
+  RUN_AGENT_LOG_FILE=$log_file
+  RUN_HERDR_LOG=$herdr_log
+  RUN_HERDR_PLANT=copy
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  wt=$(worktree_from_output "$out_file" "$repo_dir")
+  cwd=$(cat "$agent_record/cwd-1" 2>/dev/null || true)
+
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$(agent_invocation_count "$agent_record")" != "1" ]]; then
+    problems="${problems}expected the scan agent once"$'\n'
+  fi
+  if [[ "$cwd" != "$repo_dir" ]]; then
+    problems="${problems}scan agent cwd is not the registered checkout"$'\n'
+  fi
+  if [[ -z "$wt" || ! -d "$wt" ]]; then
+    problems="${problems}missing diagnosis worktree"$'\n'
+  fi
+  if [[ -n "$wt" && "$(readlink "$wt/fallout" 2>/dev/null || true)" != "$repo_dir/fallout" ]]; then
+    problems="${problems}worktree fallout/ is not a symlink to the registered directory"$'\n'
+  fi
+  if ! grep -F -q -- "worktree create" "$herdr_log"; then
+    problems="${problems}did not create a worktree"$'\n'
+  fi
+  if ! grep -F -q -- "--no-focus" "$herdr_log"; then
+    problems="${problems}create did not pass --no-focus"$'\n'
+  fi
+  if ! grep -F -q -- "agent start fallout --kind cursor" "$herdr_log"; then
+    problems="${problems}did not start a cursor agent named fallout"$'\n'
+  fi
+  if ! grep -F -q -- "--approve-mcps" "$herdr_log"; then
+    problems="${problems}agent start missing --approve-mcps"$'\n'
+  fi
+  if ! grep -F -q -- "/diagnose /delegate" "$herdr_log"; then
+    problems="${problems}diagnose prompt was not sent"$'\n'
+  fi
+  if ! grep -F -q -- "There is no Linear ticket." "$herdr_log"; then
+    problems="${problems}diagnose prompt does not say there is no Linear ticket"$'\n'
+  fi
+  if ! grep -F -q -- "bat --paging=never -- fallout/notes/261203-am.md" "$herdr_log"; then
+    problems="${problems}did not show the note with bat"$'\n'
+  fi
+  shows=$(grep -F -c -- "pane run " "$herdr_log" || true)
+  if [[ "$shows" != "1" ]]; then
+    problems="${problems}expected one pane run, got $shows"$'\n'
+  fi
+  if ! grep -F -x -q -- "fallout: ${repo_dir} — suspicious note" "$out_file"; then
+    problems="${problems}did not say suspicious note"$'\n'
+  fi
+  if ! grep -F -q -- "showed the note" "$out_file"; then
+    problems="${problems}did not say the note was shown"$'\n'
+  fi
+  if ! yaml_expect "$repo_dir/fallout/config.yml" "open_diagnosis=str:$note"; then
+    problems="${problems}open_diagnosis was not the slot note"$'\n'
+  fi
+  if [[ ! -f "$TEST_ROOT/cursor-projects/$(mise exec -- ruby "$YAML_HELPER" workspace_slug "$wt")/.workspace-trusted" ]]; then
+    problems="${problems}missing .workspace-trusted"$'\n'
+  fi
+
+  invoke_run "$config_dir" "2026-12-03T10:30:00" "$out_file"
+  if [[ "$(agent_invocation_count "$agent_record")" != "1" ]]; then
+    problems="${problems}second tick started the scan agent"$'\n'
+  fi
+  if ! grep -F -q -- "slot already stamped" "$out_file"; then
+    problems="${problems}second tick did not skip a recorded diagnosis"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")" "herdr:" "$(cat "$herdr_log" 2>/dev/null || true)"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_suspicious_herdr_failure_retries_workspace_not_scan() {
+  local test_name="a failed diagnosis workspace retries Herdr and does not scan again"
+  local config_dir="$TEST_ROOT/run-sus-fail-config"
+  local repo_dir="$TEST_ROOT/run-sus-fail-repo"
+  local out_file="$TEST_ROOT/run-sus-fail-out.txt"
+  local agent_record="$TEST_ROOT/run-sus-fail-record"
+  local herdr_log="$TEST_ROOT/run-sus-fail-herdr"
+  local note="$repo_dir/fallout/notes/261203-am.md"
+  local status creates problems=""
+
+  reset_run_env
+  prepare_registered_repo "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  use_agent_mock "$agent_record"
+  RUN_AGENT_WRITE=suspicious
+  RUN_AGENT_NOTE=$note
+  RUN_AGENT_LOG_FILE="$repo_dir/fallout/log.md"
+  RUN_HERDR_LOG=$herdr_log
+  RUN_HERDR_CREATE_STATUS=1
+  RUN_HERDR_LIST=empty
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}first run expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$(agent_invocation_count "$agent_record")" != "1" ]]; then
+    problems="${problems}first run expected the scan agent once"$'\n'
+  fi
+  if [[ ! -f "$note" ]]; then
+    problems="${problems}suspicious note was not kept"$'\n'
+  fi
+  if ! grep -F -q -- "diagnosis workspace not opened" "$out_file"; then
+    problems="${problems}did not say the workspace was not opened"$'\n'
+  fi
+  if yaml_expect "$repo_dir/fallout/config.yml" "open_diagnosis=str:$note" 2>/dev/null; then
+    problems="${problems}open_diagnosis was recorded after a failed delivery"$'\n'
+  fi
+
+  RUN_HERDR_CREATE_STATUS=
+  RUN_HERDR_LIST=
+  RUN_HERDR_PLANT=copy
+  invoke_run "$config_dir" "2026-12-03T10:30:00" "$out_file"
+  if [[ "$(agent_invocation_count "$agent_record")" != "1" ]]; then
+    problems="${problems}retry started the scan agent"$'\n'
+  fi
+  creates=$(grep -F -c -- "worktree create" "$herdr_log" || true)
+  if [[ "$creates" -lt 2 ]]; then
+    problems="${problems}retry did not create a worktree again, creates=$creates"$'\n'
+  fi
+  if ! yaml_expect "$repo_dir/fallout/config.yml" "open_diagnosis=str:$note"; then
+    problems="${problems}retry did not record open_diagnosis"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")" "herdr:" "$(cat "$herdr_log" 2>/dev/null || true)"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_empty_author_log_skips_query_and_agent() {
+  local test_name="an empty author log writes a quiet note without querying or launching an agent"
+  local config_dir="$TEST_ROOT/run-empty-config"
+  local repo_dir="$TEST_ROOT/run-empty-repo"
+  local log="$TEST_ROOT/run-empty-log"
+  local out_file="$TEST_ROOT/run-empty-out.txt"
+  local agent_record="$TEST_ROOT/run-empty-record"
+  local herdr_log="$TEST_ROOT/run-empty-herdr"
+  local note="$repo_dir/fallout/notes/261203-am.md"
+  local when status problems=""
+  local remaining
+
+  reset_run_env
+  prepare_registered_repo "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  when=$(date -v-20d '+%Y-%m-%dT%H:%M:%S')
+  GIT_AUTHOR_DATE="$when" GIT_COMMITTER_DATE="$when" \
+    git -C "$repo_dir" commit --amend -q --no-edit --date="$when" || {
+    fail "$test_name" "could not backdate the fixture commit"
+    return
+  }
+  git -C "$repo_dir" push -q --force origin main || {
+    fail "$test_name" "could not push the backdated commit"
+    return
+  }
+  remaining=$(git -C "$repo_dir" log origin/main --since='14 days ago' --no-merges --author='Fixture Author' --pretty=format:%H)
+  if [[ -n "$remaining" ]]; then
+    fail "$test_name" "origin/main still has author commits in the last 14 days"
+    return
+  fi
+  use_query_stub "$log"
+  use_agent_mock "$agent_record"
+  RUN_HERDR_LOG=$herdr_log
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$(path_count_in_log "$log" "$repo_dir")" != "0" ]]; then
+    problems="${problems}empty author log queried"$'\n'
+  fi
+  if [[ "$(agent_invocation_count "$agent_record")" != "0" ]]; then
+    problems="${problems}empty author log launched the agent"$'\n'
+  fi
+  if [[ ! -f "$note" ]]; then
+    problems="${problems}missing quiet note"$'\n'
+  elif [[ "$(mise exec -- ruby "$YAML_HELPER" note_word "$note")" != "quiet" ]]; then
+    problems="${problems}note is not quiet"$'\n'
+  fi
+  if ! grep -F -x -q -- "fallout: ${repo_dir} — quiet note" "$out_file"; then
+    problems="${problems}did not say quiet note"$'\n'
+  fi
+  if [[ -s "$herdr_log" ]]; then
+    problems="${problems}empty author log opened Herdr"$'\n'"$(cat "$herdr_log")"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_signals_zero_counts_skip_the_agent() {
+  local test_name="configured signals with zero snapshot counts skip the agent"
+  local config_dir="$TEST_ROOT/run-zero-config"
+  local repo_dir="$TEST_ROOT/run-zero-repo"
+  local log="$TEST_ROOT/run-zero-log"
+  local out_file="$TEST_ROOT/run-zero-out.txt"
+  local agent_record="$TEST_ROOT/run-zero-record"
+  local herdr_log="$TEST_ROOT/run-zero-herdr"
+  local note="$repo_dir/fallout/notes/261203-am.md"
+  local status problems=""
+
+  reset_run_env
+  prepare_registered_repo "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  cat >"$repo_dir/fallout/config.yml" <<'YAML'
+version: 1
+trunk: ""
+signals:
+  datadog_services:
+    - screensteps_live
+  datadog_rum:
+    - screensteps-admin-center
+  honeybadger: true
+YAML
+  use_query_stub "$log"
+  use_agent_mock "$agent_record"
+  RUN_HERDR_LOG=$herdr_log
+  RUN_QUERY_SNAPSHOT_BODY=$(cat <<'YAML'
+version: 1
+datadog_services:
+  screensteps_live: 0
+datadog_rum:
+  screensteps-admin-center: 0
+honeybadger_faults: 0
+YAML
+)
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$(path_count_in_log "$log" "$repo_dir")" != "1" ]]; then
+    problems="${problems}expected one query, got $(path_count_in_log "$log" "$repo_dir")"$'\n'
+  fi
+  if [[ "$(agent_invocation_count "$agent_record")" != "0" ]]; then
+    problems="${problems}zero-count snapshot launched the agent"$'\n'
+  fi
+  if [[ ! -f "$note" ]]; then
+    problems="${problems}missing quiet note"$'\n'
+  elif [[ "$(mise exec -- ruby "$YAML_HELPER" note_word "$note")" != "quiet" ]]; then
+    problems="${problems}note is not quiet"$'\n'
+  fi
+  if ! grep -F -x -q -- "fallout: ${repo_dir} — quiet note" "$out_file"; then
+    problems="${problems}did not say quiet note"$'\n'
+  fi
+  if [[ -s "$herdr_log" ]]; then
+    problems="${problems}zero-count snapshot opened Herdr"$'\n'"$(cat "$herdr_log")"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_signals_positive_count_launches_the_mapper() {
+  local test_name="configured signals with a positive snapshot count launch the mapper"
+  local config_dir="$TEST_ROOT/run-pos-config"
+  local repo_dir="$TEST_ROOT/run-pos-repo"
+  local log="$TEST_ROOT/run-pos-log"
+  local out_file="$TEST_ROOT/run-pos-out.txt"
+  local agent_record="$TEST_ROOT/run-pos-record"
+  local status problems=""
+
+  reset_run_env
+  prepare_registered_repo "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  cat >"$repo_dir/fallout/config.yml" <<'YAML'
+version: 1
+trunk: ""
+signals:
+  datadog_services:
+    - screensteps_live
+  datadog_rum: []
+  honeybadger: true
+YAML
+  use_query_stub "$log"
+  use_agent_mock "$agent_record"
+  RUN_QUERY_SNAPSHOT_BODY=$(cat <<'YAML'
+version: 1
+datadog_services:
+  screensteps_live: 12
+datadog_rum:
+  screensteps-admin-center: 0
+honeybadger_faults: 0
+YAML
+)
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$(path_count_in_log "$log" "$repo_dir")" != "1" ]]; then
+    problems="${problems}expected one query, got $(path_count_in_log "$log" "$repo_dir")"$'\n'
+  fi
+  if [[ "$(agent_invocation_count "$agent_record")" != "1" ]]; then
+    problems="${problems}expected the mapper once, got $(agent_invocation_count "$agent_record")"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_two_unstamped_repos_share_one_query() {
+  local test_name="two unstamped repos share one query and both launch the mapper"
+  local config_dir="$TEST_ROOT/run-share-config"
+  local repo_a="$TEST_ROOT/run-share-a"
+  local repo_b="$TEST_ROOT/run-share-b"
+  local log="$TEST_ROOT/run-share-log"
+  local out_file="$TEST_ROOT/run-share-out.txt"
+  local agent_record="$TEST_ROOT/run-share-record"
+  local status count_a count_b lines problems=""
+
+  reset_run_env
+  prepare_registered_repo "$repo_a" "$config_dir" || {
+    fail "$test_name" "prepare a failed"
+    return
+  }
+  prepare_registered_repo "$repo_b" "$config_dir" || {
+    fail "$test_name" "prepare b failed"
+    return
+  }
+  use_query_stub "$log"
+  use_agent_mock "$agent_record"
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  count_a=$(path_count_in_log "$log" "$repo_a")
+  count_b=$(path_count_in_log "$log" "$repo_b")
+  if [[ -f "$log" ]]; then
+    lines=$(grep -c . "$log" || true)
+  else
+    lines=0
+  fi
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}expected exit 0, got $status"$'\n'
+  fi
+  if [[ "$lines" != "1" ]]; then
+    problems="${problems}expected one shared query invocation, got $lines"$'\n'"$(cat "$log" 2>/dev/null || true)"$'\n'
+  fi
+  if [[ "$count_a" != "1" ]]; then
+    problems="${problems}expected the first eligible repo in the query log once, got $count_a"$'\n'
+  fi
+  if [[ "$count_b" != "0" ]]; then
+    problems="${problems}second repo was queried, count=$count_b"$'\n'
+  fi
+  if [[ "$(agent_invocation_count "$agent_record")" != "2" ]]; then
+    problems="${problems}expected two mapper runs, got $(agent_invocation_count "$agent_record")"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_launchd_template_is_weekday_slots() {
+  local test_name="launchd template is weekdays at 10–11 and 14–15, :00 and :30"
+  local plist="$DOTS/launchd/com.fallout.plist.template"
+  local problems="" placeholder program_args last_arg
+  local weekday hour hour_count minute_0 minute_30 weekday_count
+
+  if [[ ! -f "$plist" ]]; then
+    fail "$test_name" "missing plist template: $plist"
+    return
+  fi
+
+  if ! grep -Fq '<string>com.fallout</string>' "$plist"; then
+    problems="${problems}plist Label must be com.fallout"$'\n'
+  fi
+  if grep -F '/Users/' "$plist" >/dev/null; then
+    problems="${problems}template must not hard-code /Users/ paths"$'\n'
+  fi
+  for placeholder in '@HOME@' '@PATH@' '@LAUNCHD_RUNNER@' '@FALLOUT_BIN@'; do
+    if ! grep -Fq "$placeholder" "$plist"; then
+      problems="${problems}template missing placeholder $placeholder"$'\n'
+    fi
+  done
+
+  program_args=$(sed -n '/<key>ProgramArguments<\/key>/,/<\/array>/p' "$plist")
+  last_arg=$(printf '%s\n' "$program_args" | grep '<string>' | tail -n 1 || true)
+  if [[ "$last_arg" != *'<string>run</string>'* ]]; then
+    problems="${problems}ProgramArguments must end in run"$'\n'
+  fi
+
+  for weekday in 1 2 3 4 5; do
+    weekday_count=$(grep -A1 '<key>Weekday</key>' "$plist" | grep -c "<integer>${weekday}</integer>" || true)
+    if [[ "$weekday_count" -ne 8 ]]; then
+      problems="${problems}expected 8 intervals for weekday ${weekday}, got ${weekday_count}"$'\n'
+    fi
+  done
+  if grep -A1 '<key>Weekday</key>' "$plist" | grep -q '<integer>6</integer>\|<integer>7</integer>\|<integer>0</integer>'; then
+    problems="${problems}StartCalendarInterval includes a weekend"$'\n'
+  fi
+  for hour in 10 11 14 15; do
+    hour_count=$(grep -A1 '<key>Hour</key>' "$plist" | grep -c "<integer>${hour}</integer>" || true)
+    if [[ "$hour_count" -ne 10 ]]; then
+      problems="${problems}expected Hour ${hour} ten times, got ${hour_count}"$'\n'
+    fi
+  done
+  for hour in 8 9 12 13 16; do
+    if grep -A1 '<key>Hour</key>' "$plist" | grep -q "<integer>${hour}</integer>"; then
+      problems="${problems}StartCalendarInterval includes Hour ${hour}"$'\n'
+    fi
+  done
+  minute_0=$(grep -A1 '<key>Minute</key>' "$plist" | grep -c '<integer>0</integer>' || true)
+  minute_30=$(grep -A1 '<key>Minute</key>' "$plist" | grep -c '<integer>30</integer>' || true)
+  if [[ "$minute_0" -ne 20 || "$minute_30" -ne 20 ]]; then
+    problems="${problems}expected 20 ticks at :00 and 20 at :30, got :00=$minute_0 :30=$minute_30"$'\n'
+  fi
+  if ! grep -Fq 'en_US.UTF-8' "$plist"; then
+    problems="${problems}plist LANG and LC_ALL must be en_US.UTF-8"$'\n'
+  fi
+  if ! grep -Fq '@HOME@/Library/Logs/fallout.out.log' "$plist" \
+    || ! grep -Fq '@HOME@/Library/Logs/fallout.err.log' "$plist"; then
+    problems="${problems}plist must log to fallout.out.log and fallout.err.log under @HOME@"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_launchd_setup_installs_runner() {
+  local test_name="launchd-setup installs a signed runner and reuses it"
+  local fake_home="$TEST_ROOT/launchd-home"
+  local runner="$TEST_ROOT/fallout-launchd"
+  local plist="$TEST_ROOT/LaunchAgents/com.fallout.plist"
+  local out_file="$TEST_ROOT/launchd-setup-out.txt"
+  local second_out="$TEST_ROOT/launchd-setup-second.txt"
+  local guard_bin="$TEST_ROOT/launchd-guards"
+  local real_home=$HOME
+  local agents="${real_home}/Library/LaunchAgents"
+  local inchworm_runner="${XDG_DATA_HOME:-$real_home/.local/share}/inchworm/inchworm-launchd"
+  local before_inchworm_plist before_slowfriday_plist before_untangle_plist before_fallout_plist
+  local before_inchworm_runner before_agents
+  local after_inchworm_plist after_slowfriday_plist after_untangle_plist after_fallout_plist
+  local after_inchworm_runner after_agents
+  local status problems="" identity cdhash second_cdhash
+
+  before_inchworm_plist=$(snapshot_launchd_path "$agents/com.inchworm.plist")
+  before_slowfriday_plist=$(snapshot_launchd_path "$agents/com.slowfriday.plist")
+  before_untangle_plist=$(snapshot_launchd_path "$agents/com.untangle.plist")
+  before_fallout_plist=$(snapshot_launchd_path "$agents/com.fallout.plist")
+  before_inchworm_runner=$(snapshot_launchd_path "$inchworm_runner")
+  before_agents=$(stat -f '%m' "$agents" 2>/dev/null || printf '%s\n' missing)
+
+  mkdir -p "$fake_home" "$guard_bin" "$(dirname "$plist")" "$(dirname "$runner")"
+  cat >"$guard_bin/launchctl" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$TEST_ROOT/launchctl.log"
+exit 99
+EOF
+  cat >"$guard_bin/open" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$TEST_ROOT/open.log"
+exit 99
+EOF
+  chmod 755 "$guard_bin/launchctl" "$guard_bin/open"
+
+  (
+    export HOME="$fake_home"
+    export PATH="$guard_bin:$PATH"
+    export FALLOUT_LAUNCHD_RUNNER="$runner"
+    export FALLOUT_LAUNCHD_PLIST="$plist"
+    export FALLOUT_LAUNCHD_TEMPLATE="$DOTS/launchd/com.fallout.plist.template"
+    "$FALLOUT" launchd-setup --no-open --no-reload
+  ) >"$out_file" 2>&1
+  status=$?
+
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}expected exit 0, got $status"$'\n'
+  fi
+  if [[ ! -x "$runner" ]]; then
+    problems="${problems}expected executable runner at $runner"$'\n'
+  fi
+  identity=$(codesign --display --verbose=2 "$runner" 2>&1 | sed -n 's/^Identifier=//p' || true)
+  if [[ "$identity" != "com.fallout.launchd" ]]; then
+    problems="${problems}expected runner identifier com.fallout.launchd, got: $identity"$'\n'
+  fi
+  if ! "$runner" -c 'exit 0' >/dev/null 2>&1; then
+    problems="${problems}runner -c 'exit 0' failed"$'\n'
+  fi
+  if [[ ! -f "$plist" ]]; then
+    problems="${problems}expected generated plist at $plist"$'\n'
+  else
+    if ! grep -Fq "$runner" "$plist"; then
+      problems="${problems}generated plist must contain the temp runner path"$'\n'
+    fi
+    if ! grep -Fq "$FALLOUT" "$plist"; then
+      problems="${problems}generated plist must contain the fallout bin path"$'\n'
+    fi
+    if ! grep -Fq '<string>run</string>' "$plist"; then
+      problems="${problems}generated plist must include run"$'\n'
+    fi
+    if grep -Fq '@HOME@' "$plist" || grep -Fq '@LAUNCHD_RUNNER@' "$plist" \
+      || grep -Fq '@FALLOUT_BIN@' "$plist" || grep -Fq '@PATH@' "$plist"; then
+      problems="${problems}generated plist must not leave placeholders unexpanded"$'\n'
+    fi
+  fi
+  if [[ -s "$TEST_ROOT/launchctl.log" || -s "$TEST_ROOT/open.log" ]]; then
+    problems="${problems}launchd-setup --no-open --no-reload invoked launchctl or open"$'\n'
+  fi
+
+  cdhash=$(runner_cdhash "$runner" || true)
+  if [[ -z "$cdhash" ]]; then
+    problems="${problems}runner has no cdhash"$'\n'
+  fi
+
+  (
+    export HOME="$fake_home"
+    export PATH="$guard_bin:$PATH"
+    export FALLOUT_LAUNCHD_RUNNER="$runner"
+    export FALLOUT_LAUNCHD_PLIST="$plist"
+    export FALLOUT_LAUNCHD_TEMPLATE="$DOTS/launchd/com.fallout.plist.template"
+    "$FALLOUT" launchd-setup --no-open --no-reload
+  ) >"$second_out" 2>&1
+  status=$?
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}second setup expected exit 0, got $status"$'\n'
+  fi
+  second_cdhash=$(runner_cdhash "$runner" || true)
+  if [[ -z "$cdhash" || "$second_cdhash" != "$cdhash" ]]; then
+    problems="${problems}second setup must reuse the runner cdhash, got first='$cdhash' second='$second_cdhash'"$'\n'
+  fi
+  if ! grep -Fq 'reused' "$second_out"; then
+    problems="${problems}second setup output must say reused"$'\n'
+  fi
+
+  after_inchworm_plist=$(snapshot_launchd_path "$agents/com.inchworm.plist")
+  after_slowfriday_plist=$(snapshot_launchd_path "$agents/com.slowfriday.plist")
+  after_untangle_plist=$(snapshot_launchd_path "$agents/com.untangle.plist")
+  after_fallout_plist=$(snapshot_launchd_path "$agents/com.fallout.plist")
+  after_inchworm_runner=$(snapshot_launchd_path "$inchworm_runner")
+  after_agents=$(stat -f '%m' "$agents" 2>/dev/null || printf '%s\n' missing)
+  if [[ "$before_inchworm_plist" != "$after_inchworm_plist" \
+    || "$before_slowfriday_plist" != "$after_slowfriday_plist" \
+    || "$before_untangle_plist" != "$after_untangle_plist" \
+    || "$before_fallout_plist" != "$after_fallout_plist" \
+    || "$before_inchworm_runner" != "$after_inchworm_runner" \
+    || "$before_agents" != "$after_agents" ]]; then
+    problems="${problems}real LaunchAgents directory or sibling runners changed"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")" "second:" "$(cat "$second_out" 2>/dev/null || true)"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_docs_launchagent() {
+  local test_name="docs mention launchd-setup and Full Disk Access"
+  local problems=""
+
+  if [[ ! -f "$DOCS_FILE" ]]; then
+    fail "$test_name" "missing $DOCS_FILE"
+    return
+  fi
+  if ! grep -Fq 'launchd-setup' "$DOCS_FILE"; then
+    problems="${problems}docs must mention launchd-setup"$'\n'
+  fi
+  if ! grep -Fq 'Full Disk Access' "$DOCS_FILE"; then
+    problems="${problems}docs must mention Full Disk Access"$'\n'
+  fi
+  if ! grep -Fq 'weekdays from 10:00–11:30 and 14:00–15:30' "$DOCS_FILE"; then
+    problems="${problems}docs must mention the weekday slots"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems"
+    return
+  fi
+  pass "$test_name"
+}
+
+# --- main --------------------------------------------------------------------
+
+write_yaml_helpers
+install_query_stub
+install_herdr_mock
+install_agent_mock
+install_gh_stub
+
+printf '%s\n' "# fallout tests"
+printf '%s\n' "# fallout binary: $FALLOUT$([[ -x "$FALLOUT" ]] && printf ' (present)' || printf ' (MISSING)')"
+
+run_test test_init_creates_files_registry_and_gitignore
+run_test test_init_is_idempotent
+run_test test_docs_manual_step_and_script_silence
+run_test test_usage_on_missing_and_unknown_command
+run_test test_run_success_leaves_slot_unstamped_and_queries_again
+run_test test_run_skips_when_quiet_note_exists
+run_test test_run_am_note_does_not_stamp_pm
+run_test test_run_query_failure_retries_on_the_next_tick
+run_test test_run_preflight_fixture_failure_retries_when_cleared
+run_test test_run_live_pid_blocks_queries
+run_test test_run_stale_pid_is_cleared_and_queries_run
+run_test test_run_skips_weekend_and_off_slot
+run_test test_run_slot_edges_query
+run_test test_run_two_repos_queries_only_the_unstamped_one
+run_test test_run_plain_directory_fails_preflight
+run_test test_run_without_origin_retries_until_origin_exists
+run_test test_run_fetches_trunk_on_a_quiet_scan
+run_test test_run_quiet_note_stamps_the_slot_without_herdr
+run_test test_run_quiet_morning_then_afternoon_runs
+run_test test_run_agent_failure_writes_nothing_and_retries
+run_test test_run_rejected_note_is_deleted
+run_test test_run_suspicious_note_opens_diagnosis_workspace
+run_test test_run_suspicious_herdr_failure_retries_workspace_not_scan
+run_test test_run_empty_author_log_skips_query_and_agent
+run_test test_run_signals_zero_counts_skip_the_agent
+run_test test_run_signals_positive_count_launches_the_mapper
+run_test test_run_two_unstamped_repos_share_one_query
+run_test test_launchd_template_is_weekday_slots
+run_test test_launchd_setup_installs_runner
+run_test test_docs_launchagent
+
+if [[ "$tests_failed" -ne 0 ]]; then
+  printf '%s\n' "$tests_failed of $tests_run fallout tests failed"
+  exit 1
+fi
+
+printf '%s\n' "all $tests_run fallout tests passed"
+exit 0

@@ -1,29 +1,32 @@
 ---
 name: diagnose
 description: >-
-  Diagnoses a customer support ticket from Linear: fetch it, check the
-  report against the code, replicate with the user when the code cannot
-  settle it, and stop at a verdict. Use only when the user invokes
-  diagnose. Does not cover ScreenSteps on-call triage, Prismatic alert
-  monitors, or Honeybadger low-hanging-fruit.
+  Diagnoses a production report from a Linear ticket or a fallout claim:
+  fetch the ticket when there is one, check the report against the code,
+  replicate with the user when the code cannot settle it, and stop at a
+  verdict. Use only when the user invokes diagnose. Does not cover
+  ScreenSteps on-call triage, Prismatic alert monitors, or Honeybadger
+  low-hanging-fruit.
 disable-model-invocation: true
 ---
 
 # Diagnose
 
-Take a customer-reported Linear issue to a verdict: **confirmed defect**,
+Take a production report to a verdict: **confirmed defect**,
 **not a defect**, or **not reproducible**, with evidence. **Discuss with
 Drew. Then stop.** Diagnosis is read-only on the code.
 
 ## Quick Start
 
 1. If this is ScreenSteps on-call or Prismatic monitors, hand off.
-2. Fetch the ticket with `linear issue view`.
+2. Fetch the ticket with `linear issue view` when the prompt has a Linear id.
 3. Pin the report. Trace the code. Replicate only when the code cannot settle it.
 4. Write the diagnosis, show the verdict, stop.
 
-A Linear id in the prompt is enough to start. Do not open a worktree, edit
-code, or commit before the discuss gate.
+A Linear id in the prompt is enough to start. A fallout note path, or a
+suspected-fallout claim with no Linear id, is also enough: skip fetch and pin
+the report from the prompt and the note. Do not open a worktree, edit code, or
+commit before the discuss gate.
 
 ## Hand off instead
 
@@ -50,7 +53,9 @@ this machine. Never treat it as the customer's.
 This chat is the parent: name the claim, synthesize, talk to Drew. Fetch and
 tracker lookups go to subagents.
 
-1. **Fetch.** Delegate `linear issue view <id>` (comments included) to a
+1. **Fetch.** If the prompt has no Linear id, skip this step. The claim in
+   the prompt (and any fallout note it names) is the report. Otherwise
+   delegate `linear issue view <id>` (comments included) to a
    `generalPurpose` subagent so the fetch does not bloat this session, then
    read what it returns. Follow linked tickets, attachments, and screenshots
    that bear on the report. If `linear` is missing, stop. Do not use Linear
@@ -107,8 +112,8 @@ Sections (omit any that are empty):
 
 1. **Verdict** — one of confirmed defect / not a defect / not reproducible,
    plus a one-sentence summary.
-2. **The report** — what the customer says happened and expected, in your
-   words, with the ticket link.
+2. **The report** — what the customer or the fallout claim says happened
+   and expected, in your words, with the ticket or note path.
 3. **Evidence** — each finding labelled confirmed / claimed / assumed,
    anchored to paths and identifiers (line numbers are hints; they drift),
    tracker/log references, and anything observed during replication. Open
@@ -146,4 +151,11 @@ Do not start a plan or a fix because the diagnosis looks convincing.
 **Output (chat):** Need a decision. PRO-4321. Confirmed defect: CSV export
 drops rows when the filter includes archived manuals. Diagnosis:
 `PRO-4321-empty-export.DIAGNOSIS.md`. Plan a fix, keep digging, or draft a
+reply?
+
+**Input:** "diagnose the fallout claim in fallout/notes/261203-am.md"
+
+**Output (chat):** Need a decision. Fallout note 261203-am. Confirmed defect:
+the 12/1 export change raises on blank date ranges. Diagnosis:
+`fallout-261203-am-export.DIAGNOSIS.md`. Plan a fix, keep digging, or draft a
 reply?
