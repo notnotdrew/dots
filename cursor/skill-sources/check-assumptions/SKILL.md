@@ -69,7 +69,7 @@ Keep it short. A table for the load-bearing claims, then the call:
 **Call:** proceed | change direction | ask
 ```
 
-- **Proceed** only when every load-bearing claim holds. Hand the verified list to the plan as its "Now".
+- **Proceed** only when every load-bearing claim holds. If a plan follows, start its "Now" from the verified list.
 - **Change direction** when one is false. Say what the work becomes, in one or two sentences, and what in the ticket no longer applies. Do not plan it.
 - **Ask** when one is unknown. Give the exact query or question.
 
