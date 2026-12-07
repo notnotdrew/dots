@@ -1,6 +1,6 @@
 ---
 name: check-assumptions
-description: "Use before planning or building from a ticket, bug report, request, or claim, to verify that the problem it states is real and that its suggested fix fits. Do not use for a task whose premise Drew already verified, or to diagnose a production report (diagnose)."
+description: "Use before planning or building from a ticket, bug report, request, or claim, or in a pull request review of a PR that states a problem as its reason, to verify that the problem is real and that the fix fits. Do not use for a task whose premise Drew already verified, or to diagnose a production report (diagnose)."
 ---
 
 # Check Assumptions
@@ -74,6 +74,18 @@ Keep it short. A table for the load-bearing claims, then the call:
 - **Ask** when one is unknown. Give the exact query or question.
 
 Then stop. Drew decides whether the new direction goes to a plan, and whether the ticket needs correcting. Draft any ticket or PR comment in chat; never publish it.
+
+## In a PR review
+
+`pr-review` runs this on the premise of a pull request. The claims come from the PR title and body, the linked ticket as the gatherer recorded it, commit messages, and code comments. Test whether the problem the PR says it fixes is real, and whether the fix addresses it or only hides it. The code and tests are not the subject; another reviewer owns those.
+
+A review runs unattended and writes no comment, so the verdicts return in the review's own shapes:
+
+- **False**: a `CandidateFinding` for Purpose, proposed as blocking. `Evidence` is what you saw. `FixDirection` is what the PR should be instead.
+- **Unknown, load-bearing**: a `CoverageGap` for Purpose, `State: unreviewed`, `Material: yes`, `EscalateReadiness: no`. `Remediation` is the exact read-only query or command for Drew to run, then a re-review.
+- **Holds**: no record. List the claim under `CompletedCoverage`.
+
+Do not make a candidate out of an unknown claim.
 
 ## Example
 

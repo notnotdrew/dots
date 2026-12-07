@@ -13,10 +13,13 @@ Select reviewers from observed context and risk, not from a fixed roster and not
 | Public APIs, events, queues, shared packages, or behavior crossing subsystem boundaries | Boundary integration |
 | Changed behavior with absent, weak, or failing tests | Test evidence |
 | Retries, timeouts, partial failure, state transitions, or high branching | Correctness and edge cases |
+| The title, description, or linked ticket states a problem as the reason for the change ("fixes X", "Y breaks", "handles Z") | Premise: whether that problem is real and the fix fits, by `check-assumptions` |
 
 If no specialized signal applies, select one general changed-behavior reviewer. Do not add a general reviewer merely to accompany a specialized assignment.
 
 Combine overlapping focuses when the same reviewer can examine one coherent evidence graph without weakening either focus. For example, transaction retry behavior within one persistence subsystem can be one data-integrity and correctness assignment. Keep assignments separate when they require materially different expertise or evidence, or when combining them would obscure who owns a cross-boundary behavior. Selection may recommend a later Deep review, but it must not switch the current Standard review to Deep.
+
+A Premise reviewer's handoff adds the absolute path of the installed `check-assumptions` `SKILL.md` to `MatchedStackSkills`, and its `Focus` says it runs in a PR review. Its `EvidenceRequirements` name the PR body, the linked-ticket text in the brief, the commit messages, and the read-only commands that test each load-bearing claim. It does not review code quality or tests, and a PR with no stated problem gets no Premise reviewer.
 
 Record each selected or known concern in coverage even when it is combined with another focus. An unmatched language or unavailable specialist does not justify omitting the concern; assign a capable general reviewer when possible, otherwise record the resulting coverage gap.
 

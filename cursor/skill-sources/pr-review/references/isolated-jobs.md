@@ -50,7 +50,7 @@ skill bodies.
 | --- | --- | --- |
 | Context gatherer | `references/context-gathering.md`; `references/language-skill-mapping.md` for path matching only; `templates/context-brief.md`; `PriorBriefPath` when set; files under `ReviewDirectory`; `scripts/gh-pr-parse` and read-only `gh`, `git`, repository search, and Linear | `cursor-grok-4.6-high-fast` |
 | Deep planner | the Standard brief on disk; Deep planning rules in `workflows/deep-review.md` | inherit |
-| Focused reviewer | the stack skill files in `MatchedStackSkills`; the paths and commands in `EvidenceRequirements` | inherit |
+| Focused reviewer | the skill files in `MatchedStackSkills`, including `check-assumptions` for a Premise focus; the paths and commands in `EvidenceRequirements` | inherit |
 | Synthesis reviewer | `references/finding-synthesis.md`; `references/perfect-principles.md`; the working brief; the candidate records; the checkout paths named in its packet | inherit |
 | Comment verifier | files under `ReviewDirectory`; the smallest command or test there that tests the claim | `cursor-grok-4.6-high-fast` |
 | Comment readability | the `conversational-language` `SKILL.md`, reviewer-comment rules only | `cursor-grok-4.6-high-fast` |
