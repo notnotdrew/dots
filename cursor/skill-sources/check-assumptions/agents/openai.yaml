@@ -1,0 +1,4 @@
+interface:
+  display_name: "Check assumptions"
+  short_description: "Verify a task's premises before planning it"
+  default_prompt: "Check the assumptions in this task: "
