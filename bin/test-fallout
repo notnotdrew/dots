@@ -209,6 +209,9 @@ fi
 if [[ "\${FALLOUT_QUERY_STATUS:-0}" != "0" ]]; then
   exit "\${FALLOUT_QUERY_STATUS}"
 fi
+if [[ -n "\${FALLOUT_QUERY_ENV_LOG:-}" ]]; then
+  printf '%s\n' "HONEYBADGER_API_TOKEN=\${HONEYBADGER_API_TOKEN-}" >>"\$FALLOUT_QUERY_ENV_LOG"
+fi
 if [[ -n "\${2:-}" ]]; then
   if [[ -n "\${FALLOUT_QUERY_SNAPSHOT_BODY:-}" ]]; then
     printf '%s\n' "\$FALLOUT_QUERY_SNAPSHOT_BODY" >"\$2"
@@ -444,6 +447,9 @@ reset_run_env() {
   RUN_AGENT_NOTE=
   RUN_AGENT_LOG_FILE=
   RUN_GH_LOG=
+  RUN_SECRETS=
+  RUN_UNSET_HONEYBADGER=
+  RUN_QUERY_ENV_LOG=
 }
 
 bare_origin_for() {
@@ -615,6 +621,19 @@ invoke_run() {
       command -v gh >"${RUN_GH_LOG}.which"
     else
       unset FALLOUT_GH_LOG
+    fi
+    if [[ -n "${RUN_SECRETS:-}" ]]; then
+      export FALLOUT_SECRETS="$RUN_SECRETS"
+    else
+      export FALLOUT_SECRETS="$TEST_ROOT/secrets-absent"
+    fi
+    if [[ "${RUN_UNSET_HONEYBADGER:-}" == "1" ]]; then
+      unset HONEYBADGER_API_TOKEN HONEYBADGER_AUTH_TOKEN
+    fi
+    if [[ -n "${RUN_QUERY_ENV_LOG:-}" ]]; then
+      export FALLOUT_QUERY_ENV_LOG="$RUN_QUERY_ENV_LOG"
+    else
+      unset FALLOUT_QUERY_ENV_LOG
     fi
     unset FALLOUT_REPO
     "$FALLOUT" run
@@ -1167,6 +1186,50 @@ test_run_query_failure_retries_on_the_next_tick() {
 
   if [[ -n "$problems" ]]; then
     fail "$test_name" "$problems" "output:" "$(cat "$out_file")"
+    return
+  fi
+  pass "$test_name"
+}
+
+test_run_loads_honeybadger_token_from_secrets() {
+  local test_name="run loads an unset Honeybadger token from secrets without sourcing the rest of the file"
+  local config_dir="$TEST_ROOT/run-secrets-config"
+  local repo_dir="$TEST_ROOT/run-secrets-repo"
+  local log="$TEST_ROOT/run-secrets-log"
+  local env_log="$TEST_ROOT/run-secrets-env.log"
+  local secrets="$TEST_ROOT/run-secrets.zsh"
+  local side_effect="$TEST_ROOT/run-secrets-side-effect"
+  local out_file="$TEST_ROOT/run-secrets-out.txt"
+  local status problems=""
+
+  reset_run_env
+  prepare_registered_repo "$repo_dir" "$config_dir" || {
+    fail "$test_name" "prepare failed"
+    return
+  }
+  cat >"$secrets" <<EOF
+export HONEYBADGER_API_TOKEN="secret-from-file"
+export PRISMATIC_NPM_TOKEN="\$(printf ran >$(printf '%q' "$side_effect"); printf x)"
+EOF
+  use_query_stub "$log"
+  RUN_SECRETS="$secrets"
+  RUN_UNSET_HONEYBADGER=1
+  RUN_QUERY_ENV_LOG="$env_log"
+
+  invoke_run "$config_dir" "2026-12-03T10:00:00" "$out_file"
+  status=$?
+  if [[ "$status" -ne 0 ]]; then
+    problems="${problems}expected exit 0, got $status"$'\n'
+  fi
+  if ! grep -F -x -q -- 'HONEYBADGER_API_TOKEN=secret-from-file' "$env_log"; then
+    problems="${problems}query did not see HONEYBADGER_API_TOKEN from secrets"$'\n'
+  fi
+  if [[ -e "$side_effect" ]]; then
+    problems="${problems}sourced a non-Honeybadger line from secrets"$'\n'
+  fi
+
+  if [[ -n "$problems" ]]; then
+    fail "$test_name" "$problems" "output:" "$(cat "$out_file")" "env:" "$(cat "$env_log" 2>/dev/null || true)"
     return
   fi
   pass "$test_name"
@@ -2533,6 +2596,9 @@ test_docs_launchagent() {
   if ! grep -Fq 'weekdays from 10:00–11:30 and 14:00–15:30' "$DOCS_FILE"; then
     problems="${problems}docs must mention the weekday slots"$'\n'
   fi
+  if ! grep -Fq 'loads unset `HONEYBADGER_*` exports from `~/dots/zsh/secrets.zsh`' "$DOCS_FILE"; then
+    problems="${problems}docs must say run loads Honeybadger exports from the zsh secrets file"$'\n'
+  fi
   if ! grep -Fq 'Linear issues created in the last 14 days' "$DOCS_FILE"; then
     problems="${problems}docs must mention Linear in the query pass"$'\n'
   fi
@@ -2563,6 +2629,7 @@ run_test test_run_success_leaves_slot_unstamped_and_queries_again
 run_test test_run_skips_when_quiet_note_exists
 run_test test_run_am_note_does_not_stamp_pm
 run_test test_run_query_failure_retries_on_the_next_tick
+run_test test_run_loads_honeybadger_token_from_secrets
 run_test test_run_preflight_fixture_failure_retries_when_cleared
 run_test test_run_live_pid_blocks_queries
 run_test test_run_stale_pid_is_cleared_and_queries_run

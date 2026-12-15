@@ -229,6 +229,22 @@ write_coordinator_quiet() {
   printf 'fallout: %s — quiet note\n' "$repo_path"
 }
 
+# Interactive zsh sources ~/dots/zsh/secrets.zsh; launchd does not.
+# Load only HONEYBADGER_* exports so other lines (command substitution) do not run.
+load_query_secrets() {
+  local secrets="${FALLOUT_SECRETS:-$HOME/dots/zsh/secrets.zsh}"
+  local line key
+
+  [[ -r "$secrets" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" == export\ HONEYBADGER_* ]] || continue
+    key="${line#export }"
+    key="${key%%=*}"
+    [[ -n "${!key:-}" ]] && continue
+    eval "$line"
+  done <"$secrets"
+}
+
 # FALLOUT_QUERIES is the test/prod override. Unset means fallout_query.rb.
 run_shared_query() {
   local repo_path=$1
@@ -1026,6 +1042,7 @@ cmd_init() {
 cmd_run() {
   local today weekday hour minute repo_path
 
+  load_query_secrets
   QUERY_SNAPSHOT_PATH=$(mktemp "${TMPDIR:-/tmp}/fallout-snapshot.XXXXXX") || die "could not create a query snapshot"
   QUERY_RAN=0
   QUERY_STATUS=0

@@ -37,6 +37,8 @@ When a diagnosis workspace opens, the note is shown in the worktree pane with `b
 
 `fallout launchd-setup` installs a LaunchAgent that ticks `fallout run` on weekdays from 10:00–11:30 and 14:00–15:30, every 30 minutes.
 
+The LaunchAgent does not inherit the interactive shell, so `fallout run` loads unset `HONEYBADGER_*` exports from `~/dots/zsh/secrets.zsh` without sourcing the rest of that file.
+
 Grant Full Disk Access only to the runner path that command prints. A rebuilt runner needs the grant added again.
 
 ## After init
