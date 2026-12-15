@@ -1,0 +1,4 @@
+interface:
+  display_name: "State the obvious"
+  short_description: "Lead with the plain trunk the rest of the conversation is branching from"
+  default_prompt: "State the obvious. Talk as if I am missing the one plain thing everything else is branching from."
