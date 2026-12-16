@@ -48,6 +48,7 @@ projects/*/*
 !.gitignore
 !argv.json
 !cli-config.json
+!mcp.json
 !blocklist
 !hooks.json
 !herdr-agent-state.sh
