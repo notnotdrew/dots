@@ -19,7 +19,7 @@ This is a review. Do not rewrite code unless the user asks to untangle it.
 1. Read only what they named (diff, branch, PR, files, or "this change"). If they named nothing, use the current branch diff against the trunk merge-base.
 2. Name the problem the change solves, then the tangle that was already there.
 3. Judge knot or untangle.
-4. If it is a knot, name the higher-level move that would make the knot unnecessary.
+4. If it is a knot, name a smaller move only if it sits in existing code and deletes the new special case. Otherwise Leave it.
 
 ## The question
 
@@ -29,7 +29,7 @@ A **knot** isolates one symptom inside that tangle. The symptom goes away. The r
 
 **Untangling** removes the reason the knot would be needed. Same outcome, and the next caller no longer has to know the special case. Less code is a clue. Line count and “looks cleaner” are clues, not the verdict.
 
-Look one level up from the lines that were edited: the method, query, type, or caller that forced this special case. If you cannot name that forcing code, there is no tangle.
+The miss is the place that already has the data or the decision, and a change there that deletes the new special case. If you cannot name that forcing code, there is no tangle. Moving the special case into a framework hook, initializer, extra callback, or sibling API is another knot unless that place already owns the decision.
 
 ## What counts
 
@@ -47,7 +47,7 @@ Untangling:
 Not this question:
 
 - A new feature with no pre-existing tangle. Say so and stop.
-- A rewrite that moves the tangle into a new type. That is another knot.
+- A rewrite that moves the tangle into a new type. That is another knot. So is a hook, initializer, or extra callback that does not already own the decision.
 - Style, naming, and "we could also extract this" when no tangle is forcing the special case.
 - A subsystem rewrite. If you cannot name the untangle as a concrete change to code that already exists, you have not found the miss.
 
@@ -59,9 +59,9 @@ This skill does not hunt complexity in general, judge the simplest system for no
 
 1. **The job.** One sentence: what problem this change solves for a caller or user. Not the technique.
 2. **The tangle.** Point at existing forcing code (`path:line`) that every other path still lives with. Anchor the forcing code, not only the new lines. If you cannot name it, there is no tangle.
-3. **One level up.** What change at that forcing point would make this patch unnecessary? Prefer the move that deletes the new code.
-4. **Size it.** Same outcome, less machinery, or the next caller no longer has to know the special case. If the untangle is a different project, it is not the obvious miss.
-5. **Say it.** Write the output below. "Leave the knot" is allowed when the higher-level move would change behavior for other callers, or the forcing code is a fence you cannot justify moving.
+3. **The miss.** The place that already has the data or the decision. A change there that deletes the new special case is the miss.
+4. **Size it.** Same outcome, less machinery. Leave it unless that smaller move sits in existing code and deletes the new special case. A column, initializer, callback, type, extra API, a place a person debugging this symptom would not look, or fewer paths than the knot already covers, is not smaller. If the untangle is a different project, it is not the miss.
+5. **Say it.** Write the output below. Leave it is the default on a knot. It also fires when the move would change behavior for other callers, or the forcing code is a fence you cannot justify moving.
 
 ## Output
 
@@ -73,16 +73,16 @@ Judgement:
 
 Suggestion:
 
-the higher-level move, with `path:line` where it helps
+the smaller move, with `path:line` where it helps, or Leave it
 ```
 
 - One line. ✅ Untangle or ❌ Knot. Say why in a few plain words, and name the tangle that forced the special case.
-- Suggestion is the move that makes the knot unnecessary. Plain sentences, short. When the verdict is untangle, write “Nothing to take away.”
-- When the higher-level move would change behavior for other callers, or the forcing code is a fence you cannot move, the line still says ❌ Knot, and the suggestion starts with “Leave it.”
+- Suggestion is only that smaller existing-code move. Otherwise start with “Leave it.” Plain sentences, short. When the verdict is untangle, write “Nothing to take away.”
+- When there is no smaller move in existing code, the line still says ❌ Knot, and the suggestion starts with “Leave it.” Same for a behavior change, a fence, added machinery, a place a debugger would not look, or fewer paths than the knot.
 - When nothing older is forcing a special case, skip the mark. Judgement is “No tangle.” Suggestion is “Nothing to untangle.”
 - Say each finding once.
 
-Plain words. Short sentences. No other headings. Do not invent a knot to fill the suggestion.
+Plain words. Short sentences. No other headings. Do not invent a knot to fill the suggestion. Do not invent a higher place to fill the suggestion.
 
 ## Examples
 
@@ -106,6 +106,17 @@ Judgement:
 Suggestion:
 
 Leave it. Changing the default would mail every other caller.
+```
+
+**Knot that stays.** A job rescues a busy error so the notifier stays quiet during retries.
+
+```markdown
+Judgement:
+❌ Knot: the job rescues busy so this path does not notify. Every other path still notifies.
+
+Suggestion:
+
+Leave it. A skip in the notifier initializer is more machinery, and a person chasing a missed notify would not look there.
 ```
 
 **Untangle.** The diff deletes the per-card preload and includes the association where the collection is loaded.
