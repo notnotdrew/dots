@@ -50,6 +50,7 @@ Not this question:
 - A rewrite that moves the tangle into a new type. That is another knot. So is a hook, initializer, or extra callback that does not already own the decision.
 - Style, naming, and "we could also extract this" when no tangle is forcing the special case.
 - A subsystem rewrite. If you cannot name the untangle as a concrete change to code that already exists, you have not found the miss.
+- Whether the work is the whole job or only local machinery. That is `forest-for-the-trees`. Do not zoom out past existing forcing code.
 
 A knot can be correct. Correctness is not the question. A correct knot is still the miss when a smaller untangle was available.
 
