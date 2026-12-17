@@ -530,7 +530,7 @@ case "\$cmd" in
     else
       git -C "\$repo" worktree add "\$path" "\$target" >/dev/null
     fi
-    printf '%s\n' "{\"action\":\"created\",\"branch\":\"\$target\",\"path\":\"\$path\"}"
+    printf '{\n  "action": "created",\n  "branch": "%s",\n  "path": "%s",\n  "created_branch": true,\n  "base_branch": "main"\n}\n' "\$target" "\$path"
     ;;
   remove)
     git -C "\$repo" worktree remove --force "\$path" >/dev/null 2>&1 || true
@@ -1077,6 +1077,26 @@ expected_worktree_path_for() {
   find_id=$2
   ymd=$3
   printf '%s.%s-%s-%s\n' "$repo" "$TEST_BRANCH_PREFIX" "$find_id" "$ymd"
+}
+
+# Production parser from bin/inchworm (pretty-printed wt switch --format json).
+parse_wt_switch_json_path() {
+  (
+    eval "$(sed -n '/^worktree_path_from_wt_json() {/,/^}/p' "$INCHWORM")"
+    printf '%s' "$1" | worktree_path_from_wt_json
+  )
+}
+
+assert_wt_switch_json_path() {
+  label=$1
+  json=$2
+  expected=$3
+  got=$(parse_wt_switch_json_path "$json" 2>/dev/null) || got=""
+  if [ "$got" != "$expected" ]; then
+    printf '%s: expected %s, got: %s\n' "$label" "$expected" "${got:-<parse failed>}"
+    return 1
+  fi
+  return 0
 }
 
 assert_wt_switch_logged() {
@@ -5908,6 +5928,46 @@ test_run_malformed_gh_pr_list_treated_as_no_blocking() {
   pass "$test_name"
 }
 
+test_worktree_path_from_wt_json_pretty_and_compact() {
+  # wt v0.84 pretty-prints --format json; the old first-`{`-line parse failed on `{`.
+  test_name="worktree_path_from_wt_json parses pretty-printed and compact wt switch JSON"
+  expected="/private/tmp/repo.probe-branch"
+  problems=""
+  mismatch=""
+
+  mismatch=$(assert_wt_switch_json_path "pretty-printed created" '{
+  "action": "created",
+  "branch": "probe-branch",
+  "path": "/private/tmp/repo.probe-branch",
+  "created_branch": true,
+  "base_branch": "main"
+}
+' "$expected") || problems="${problems}${mismatch}"$'\n'
+  mismatch=$(assert_wt_switch_json_path "pretty-printed existing" '{
+  "action": "existing",
+  "branch": "probe-branch",
+  "path": "/private/tmp/repo.probe-branch"
+}
+' "$expected") || problems="${problems}${mismatch}"$'\n'
+  mismatch=$(assert_wt_switch_json_path "compact" \
+    '{"action":"created","branch":"probe-branch","path":"/private/tmp/repo.probe-branch"}' \
+    "$expected") || problems="${problems}${mismatch}"$'\n'
+  mismatch=$(assert_wt_switch_json_path "progress text around object" 'Creating worktree...
+{
+  "action": "created",
+  "branch": "probe-branch",
+  "path": "/private/tmp/repo.probe-branch"
+}
+done
+' "$expected") || problems="${problems}${mismatch}"$'\n'
+
+  if [ -n "$problems" ]; then
+    fail "$test_name" "$problems"
+    return
+  fi
+  pass "$test_name"
+}
+
 # --- human `inchworm review` (not the daily Standard pr-review path) ---------
 
 review_worktree_path_for() {
@@ -6213,6 +6273,7 @@ run_test test_run_stale_worktree_path_still_opens_draft_pr
 run_test test_run_notify_failure_prints_fallback
 run_test test_run_same_day_retry_after_draft_clears
 run_test test_run_malformed_gh_pr_list_treated_as_no_blocking
+run_test test_worktree_path_from_wt_json_pretty_and_compact
 run_test test_review_zero_drafts_exits_without_agent
 run_test test_review_lists_gate_shaped_drafts_not_hand_cut
 run_test test_review_unique_draft_switches_worktree_and_launches_agent

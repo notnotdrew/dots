@@ -624,13 +624,26 @@ window_label_for() {
   fi
 }
 
-# First JSON object on wt --format json stdout (progress text may follow).
+# Path from wt switch --format json stdout (pretty or compact; progress text may surround it).
 worktree_path_from_wt_json() {
   ruby -rjson -e '
-    line = STDIN.read.each_line.find { |row| row.lstrip.start_with?("{") }
-    abort "wt json: no object" if line.nil?
-    path = JSON.parse(line)["path"]
-    abort "wt json: missing path" if path.nil? || path.to_s.empty?
+    raw = STDIN.read
+    start = raw.index("{")
+    abort "wt json: no object" if start.nil?
+    s = raw[start..]
+    depth = 0
+    stop = nil
+    s.each_char.with_index do |c, i|
+      depth += 1 if c == "{"
+      depth -= 1 if c == "}"
+      if depth == 0
+        stop = i
+        break
+      end
+    end
+    abort "wt json: no object" if stop.nil?
+    path = JSON.parse(s[0..stop])["path"].to_s
+    abort "wt json: missing path" if path.empty?
     puts path
   '
 }
