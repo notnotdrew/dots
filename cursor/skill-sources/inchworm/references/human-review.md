@@ -39,7 +39,6 @@ Then it discusses. Only the implement branch may be force-pushed; never `develop
 
 ## Distinct from daily run
 
-Daily `inchworm run` plans, then an implementer commits and stops. The shell
-pushes, opens the draft with the footer already in the body, runs one Standard
-review, runs one fixer only for a verified blocker, pings, and removes the
-checkout. `inchworm review` is the human sitting down with that already-open draft.
+Daily `inchworm run` thin-checks a find, then opens a visible Herdr workspace
+whose agent follows `ship`. `inchworm review` is the human sitting down with
+an already-open draft.

@@ -1,12 +1,12 @@
 ---
 name: inchworm
-description: Coordinator-first daily create-window runner for inchworm finds (scouts → curator → pick → plan → implement → draft PR → ping). Use when running inchworm, curating finds.md, or picking the next open find.
+description: Coordinator-first daily create-window runner for inchworm finds (scouts → curator → pick → thin-check → Herdr ship handoff). Use when running inchworm, curating finds.md, or picking the next open find.
 disable-model-invocation: true
 ---
 
 # Inchworm
 
-Coordinator skill for the inchworm daily create-window runner (Phase 5).
+Coordinator skill for the inchworm daily create-window runner.
 
 ## North star
 
@@ -16,60 +16,61 @@ When a find is not an easy change, inchworm's job is to notice that. The destina
 
 Run `inchworm run` or `inchworm now`; do not reproduce the pipeline in the
 current agent session. The shell process owns orchestration and durable state.
-Each scout, planner, and implementer starts in a fresh agent context and returns
-through files. The coordinator keeps only the selected find, branch, plan
-result, and draft PR URL.
+Each scout and thin-check starts in a fresh agent context and returns through
+files. The coordinator keeps only the selected find, the thin-check result, and
+the Herdr handoff.
 
 After a find is selected:
 
-1. A fresh agent runs a short thin-check prompt and writes `.inchworm/plan.md`
-   or `not_thin`. It does not follow `simple-plans`. It does not implement.
-2. `not_thin` skips the implementer and marks the find `too_large`: no draft PR.
-3. A second fresh agent implements that plan, commits, writes
-   `.inchworm/pr/title.txt` and `.inchworm/pr/body.md`, and stops. It does not
-   push, open a pull request, review, or fix.
-4. The shell commits any leftover edits, pushes, opens the draft with the footer
-   already in the body, runs one Standard review, runs one fixer only for a
-   verified blocker, pings, and removes the checkout.
+1. A fresh agent runs a short thin-check prompt in the registered checkout and
+   writes `.inchworm/plan.md` or `not_thin`. It does not follow
+   `simple-plans`. It does not implement.
+2. `not_thin` marks the find `too_large` and stops: no workspace.
+3. A thin find opens a visible Herdr workspace the way fallout does (`--path`,
+   `--no-focus`), starts a cursor agent there, and prompts it to follow `ship`
+   with the find. The day stamps when that prompt lands. A failed open does
+   not stamp.
 
-## Scope (discover → plan → implement → draft PR → ping → schedule)
+The LaunchAgent does not itself plan (beyond the thin-check), implement,
+leftover-commit, squash, push, draft PR, Standard-review, fix, ping, or clean
+up the checkout. It never invokes the workspace skill.
+
+## Scope (discover → thin-check → Herdr ship handoff → schedule)
 
 LaunchAgent ticks call gated `inchworm run`. `inchworm now` is the same core without the weekday / create-window / same-day / blocking-draft gates.
 
 On an eligible `inchworm run`:
 
-1. Preflight before spending anything: `wt`, `origin`, a successful `git fetch origin --prune`, a resolvable trunk (`origin/<base_branch>`, default `main`). A failure here is a day that never started — no progress, no stamp, no scouts, no find touched, alert the human, and the next tick in the window retries (see [discover-boundary](references/discover-boundary.md))
-2. Record progress (`state.progress`, find, date, pid). A later tick skips while that pid is alive. A dead pid or a previous day is cleared. `last_run_date` is set when a draft PR opens, or when discover selects nothing
+1. Preflight before spending anything: `herdr`, `origin`, a successful `git fetch origin --prune`, a resolvable trunk (`origin/<base_branch>`, default `main`). A failure here is a day that never started — no progress, no stamp, no scouts, no find touched, alert the human, and the next tick in the window retries (see [discover-boundary](references/discover-boundary.md))
+2. Record progress (`state.progress`, find, date, pid). A later tick skips while that pid is alive. A dead pid or a previous day is cleared. `last_run_date` is set when the ship prompt lands, or when discover selects nothing
 3. Ensure the finds directory for the repo path hash
 4. Run today's scout. Weekdays rotate one source: Monday smell, Tuesday backlog, Wednesday lint, Thursday errors, Friday slow. Skip it when `finds.md` already has an open find from that source, then pick the best open find from any source. A weekend `inchworm now` uses smell. Fixtures (`INCHWORM_SCOUT_FIXTURE_DIR`) still load every source file. The slow scout uses `pup` against Datadog APM.
 5. Curator merges candidates into `finds.md`, then tidies (drop `deferred`/`too_large`; cap open at 20)
 6. Pick the highest-priority open find (lowest rank)
-7. If none: **stop** — no implementer, no worktree, no `gh pr create`
-8. If selected: create a **Worktrunk** checkout on branch `<branch_prefix>/<slug>-<YYYYMMDD>` based on the freshly fetched trunk
-9. Run a fresh thin-check. The short prompt writes `.inchworm/plan.md` or `not_thin`. It does not follow `simple-plans`. `not_thin` marks the find `too_large` and does not launch the implementer.
-10. Run a fresh implementer. It implements the plan, commits, writes the PR title and body files, and stops.
-11. The shell pushes, opens the draft (`gh pr create --draft --assignee @me`) with the footer already in the body, sets `state.active_draft_pr`, marks the find `in_pr`, runs one Standard `pr-review`, runs one fixer only for a verified blocker, pings, then `wt remove --no-delete-branch` the checkout (keep the branch).
-12. On failure: the same process does not pick a second find. Clear progress, do not stamp the day, alert the human, and clean up the checkout. A later tick may pick again. A `not_thin` plan marks the find `too_large` and also leaves the day unstamped; an implementer failure is `deferred` and opens no PR.
+7. If none: **stop** — no thin-check, no workspace
+8. If selected: run a fresh thin-check in the registered checkout. The short prompt writes `.inchworm/plan.md` or `not_thin`. It does not follow `simple-plans`. `not_thin` marks the find `too_large` and does not open a workspace.
+9. A thin find opens a visible Herdr workspace on branch `<branch_prefix>/<slug>-<YYYYMMDD>` based on the freshly fetched trunk (`herdr worktree create --path --no-focus`). Trust the checkout, start a cursor agent, and prompt it to follow `ship` with the find. Stamp the day when the prompt lands. A failed open does not stamp; a later tick retries.
+10. On thin-check failure: the same process does not pick a second find. Clear progress, do not stamp the day, and alert the human. A later tick may pick again. A `not_thin` plan marks the find `too_large` and also leaves the day unstamped.
 
-Never pass `--yolo`, `--force`, or `--trust` to any agent. Only the implement branch is ever force-pushed, and only with `--force-with-lease` — never `develop` or `main`. No auto-ready / merge.
+Never pass `--yolo`, `--force`, or `--trust` to any agent. Never invoke the workspace skill.
 
 ## Everything a reviewer sees is the author's own work
 
-Branch names, commit messages, and PR titles carry no trace of the runner. The one allowed PR-body mention is the footer in [authored-output](references/authored-output.md) — that boundary is not optional.
+Branch names the coordinator creates carry no trace of the runner. Commits and PR copy belong to the ship agent. See [authored-output](references/authored-output.md).
 
 ## Schedule (LaunchAgent)
 
-Phase 5 owns the weekday create-window schedule via LaunchAgent `com.inchworm` (hours 8–15, every 30 minutes; no work at or after 16:00). See [launchd-install](references/launchd-install.md).
+LaunchAgent `com.inchworm` owns the weekday create-window schedule (hours 8–15, every 30 minutes; no work at or after 16:00). See [launchd-install](references/launchd-install.md).
 
 ## Roles
 
 - **Scout** — propose candidates (see [scout-prompts](references/scout-prompts.md))
 - **Curator** — merge/dedupe into durable `finds.md` (see [curator-prompt](references/curator-prompt.md))
 - **Pick** — choose one open find or report none (see [discover-boundary](references/discover-boundary.md))
-- **Planner** — short thin-check prompt; writes `.inchworm/plan.md` or `not_thin`. It does not follow `simple-plans`. `not_thin` skips the implementer and marks `too_large`
-- **Implementer** — implements that plan, commits, writes `pr/title.txt` and `pr/body.md`, and stops (see [implementer-prompt](references/implementer-prompt.md))
-- **Coordinator** — owns checkout, push, draft PR, Standard review, fixer, ping, and cleanup (see [implement-boundary](references/implement-boundary.md))
-- **Human review** — `inchworm review` sits on a Worktrunk checkout of an open draft for discussion after a relic sweep, a pass that removes Rails loading and N+1 specs, and an adequacy check (did the change go far enough, or is it a nibble in dead code?) (see [human-review](references/human-review.md)); not the daily Standard `pr-review` loop
+- **Planner** — short thin-check prompt in the registered checkout; writes `.inchworm/plan.md` or `not_thin`. It does not follow `simple-plans`. `not_thin` skips the workspace and marks `too_large`
+- **Ship workspace** — a visible Herdr agent follows `ship` with the find (see [implementer-prompt](references/implementer-prompt.md))
+- **Coordinator** — owns thin-check, Herdr open, ship prompt, and the day stamp (see [implement-boundary](references/implement-boundary.md))
+- **Human review** — `inchworm review` sits on a Worktrunk checkout of an open draft for discussion after a relic sweep, a pass that removes Rails loading and N+1 specs, and an adequacy check (did the change go far enough, or is it a nibble in dead code?) (see [human-review](references/human-review.md))
 
 ## References
 

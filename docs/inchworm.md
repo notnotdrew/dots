@@ -1,6 +1,6 @@
 # Inchworm
 
-One small change per weekday. It opens a draft PR and then stops.
+One small change per weekday. It hands a thin find to a visible workspace and then stops.
 
 ## Why it exists
 
@@ -25,22 +25,21 @@ One small change per weekday. It opens a draft PR and then stops.
 1. **Scout.** Four agents go looking: code smells, lint, production errors, the backlog.
 2. **Curate.** Fold the duplicates into `finds.md`, rank them, keep 20.
 3. **Pick.** The top one, or none.
-4. **Implement.** A Worktrunk checkout, dated branch off the freshly fetched trunk.
-5. **Open the PR.** Draft, against the trunk the repo names in `base_branch`.
-6. **Review.** One review pass, one fix pass for real blockers, squashed into one commit.
-7. **Notify.** A notification with the link.
+4. **Thin-check.** In the registered checkout. Not thin becomes `too_large` and gets no workspace.
+5. **Hand off.** A visible Herdr workspace, prompted to follow ship with the find. The day stamps when that prompt lands.
 
 Two early mistakes:
 
-- Record progress while a run is alive, and stamp the day when a draft PR opens. A tick that arrives during the run does not start a second one. A run that finishes with no draft PR leaves the day open, so the next tick can pick again. No draft PR is the signal that the day did not finish.
-- Keep the tool's name out of the branch, the commit, and the PR title. The body ends with one line linking here: Picked and implemented by inchworm.
+- Record progress while a run is alive, and stamp the day when the ship prompt lands. A tick that arrives during the run does not start a second one. A run that finishes without a prompt leaves the day open, so the next tick can pick again.
+- Keep the tool's name out of the branch. Commits and PR copy belong to ship.
 
 ## Things it won't do
 
+- Plan, implement, push, or open the draft from the LaunchAgent. Ship does that.
 - Merge, or mark a draft ready. A human does that.
 - Open a second draft while one is still out.
-- Loop review against fix. One pass each.
 - Pass `--yolo`, `--force`, or `--trust` to any agent.
+- Invoke the workspace skill.
 - Make the change bigger to fit the find.
 
 ---

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Coordinator: discover → plan → implement → open draft PR → review → ping → LaunchAgent
+# Coordinator: discover → thin-check → hand a thin find to a visible Herdr ship workspace
 #
 # Usage:
 #   inchworm init
@@ -17,16 +17,15 @@ readonly SCRIPT_DIR
 
 YAML_HELPER="${SCRIPT_DIR}/lib/inchworm_yaml.rb"
 FINDS_HELPER="${SCRIPT_DIR}/lib/inchworm_finds.rb"
-REVIEW_HELPER="${SCRIPT_DIR}/lib/inchworm_review.rb"
 readonly YAML_HELPER
 readonly FINDS_HELPER
-readonly REVIEW_HELPER
 
 CONFIG_DIR="${INCHWORM_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/inchworm}"
 CONFIG_FILE="${CONFIG_DIR}/config.yml"
 DATA_DIR="${INCHWORM_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/inchworm}"
 GH_BIN="${INCHWORM_GH:-gh}"
 WT_BIN="${INCHWORM_WT:-wt}"
+HERDR_BIN="${INCHWORM_HERDR:-herdr}"
 GITIGNORE_GLOBAL="${INCHWORM_GITIGNORE_GLOBAL:-$HOME/.gitignore_global}"
 CURSOR_PROJECTS_DIR="${INCHWORM_CURSOR_PROJECTS_DIR:-${CURSOR_DATA_DIR:-$HOME/.cursor}/projects}"
 
@@ -94,18 +93,7 @@ ruby_helper() {
 }
 
 ruby_yaml() { ruby_helper "$YAML_HELPER" "$@"; }
-
-# mise-aware `ruby`, for one-liners. LaunchAgent's PATH often has no ruby.
-ruby_e() {
-  local mise_bin
-  if mise_bin=$(resolve_mise); then
-    "$mise_bin" exec -- ruby "$@"
-  else
-    ruby "$@"
-  fi
-}
 ruby_finds() { ruby_helper "$FINDS_HELPER" "$@"; }
-ruby_review() { ruby_helper "$REVIEW_HELPER" "$@"; }
 
 # One field of a stored find (title, summary, evidence); empty when unknown.
 find_field() {
@@ -113,23 +101,6 @@ find_field() {
   local find_id=$2
   local field=$3
   ruby_finds field "$repo_path" "$DATA_DIR" "$find_id" "$field" 2>/dev/null || printf ''
-}
-
-# Default Standard pr-review launcher: INCHWORM_PR_REVIEW, else sibling bin/pr-review, else PATH.
-resolve_pr_review_bin() {
-  if [[ -n "${INCHWORM_PR_REVIEW:-}" ]]; then
-    printf '%s\n' "$INCHWORM_PR_REVIEW"
-    return
-  fi
-  if [[ -x "${SCRIPT_DIR}/pr-review" ]]; then
-    printf '%s\n' "${SCRIPT_DIR}/pr-review"
-    return
-  fi
-  if command -v pr-review >/dev/null 2>&1; then
-    command -v pr-review
-    return
-  fi
-  printf '%s\n' "${SCRIPT_DIR}/pr-review"
 }
 
 # Read optional .inchworm.yml `guidance` (plain text for agents). Empty/missing → "".
@@ -380,33 +351,37 @@ load_base_branch() {
   IMPLEMENT_BASE_REMOTE_REF="origin/${IMPLEMENT_BASE_BRANCH}"
 }
 
-# Fetch origin and resolve the trunk for implement worktrees / commit checks.
-# Prints the remote-tracking ref on success. On failure prints nothing and returns non-zero
-# (caller soft-defers). Fixture mode may fall back to local HEAD so harness repos
-# without a remote keep working.
+# HEAD of the registered checkout. Fixture harnesses without origin use this.
+local_head_ref() {
+  git -C "$1" rev-parse --abbrev-ref HEAD 2>/dev/null || printf 'HEAD\n'
+}
+
+# Fetch origin and resolve the trunk for ship worktrees.
+# Prints the remote-tracking ref on success. On failure prints a reason and
+# returns non-zero (caller soft-defers). Fixture mode may fall back to local
+# HEAD so harness repos without a remote keep working.
 resolve_implement_base() {
   local repo_path=$1
   local fixture=${2:-}
-  local reason_file=${3:-}
 
   if ! git -C "$repo_path" remote get-url origin >/dev/null 2>&1; then
     if [[ -n "$fixture" ]]; then
-      git -C "$repo_path" rev-parse --abbrev-ref HEAD 2>/dev/null || printf 'HEAD\n'
+      local_head_ref "$repo_path"
       return 0
     fi
-    [[ -n "$reason_file" ]] && printf 'no origin — cannot base implement on %s\n' "$IMPLEMENT_BASE_REMOTE_REF" >"$reason_file"
+    printf 'no origin — cannot base implement on %s\n' "$IMPLEMENT_BASE_REMOTE_REF"
     return 1
   fi
 
   # --prune, so a trunk deleted on the remote stops resolving here. Without it a
   # stale remote-tracking ref keeps every run branching from a frozen snapshot,
   # and the failure only surfaces later as an unopenable PR.
-  if ! git -C "$repo_path" fetch origin --prune; then
+  if ! git -C "$repo_path" fetch origin --prune >/dev/null; then
     if [[ -n "$fixture" ]]; then
-      git -C "$repo_path" rev-parse --abbrev-ref HEAD 2>/dev/null || printf 'HEAD\n'
+      local_head_ref "$repo_path"
       return 0
     fi
-    [[ -n "$reason_file" ]] && printf 'git fetch origin failed — cannot refresh %s\n' "$IMPLEMENT_BASE_REMOTE_REF" >"$reason_file"
+    printf 'git fetch origin failed — cannot refresh %s\n' "$IMPLEMENT_BASE_REMOTE_REF"
     return 1
   fi
 
@@ -416,36 +391,33 @@ resolve_implement_base() {
   fi
 
   if [[ -n "$fixture" ]]; then
-    git -C "$repo_path" rev-parse --abbrev-ref HEAD 2>/dev/null || printf 'HEAD\n'
+    local_head_ref "$repo_path"
     return 0
   fi
 
-  [[ -n "$reason_file" ]] && printf '%s missing after fetch — cannot create implement worktree\n' "$IMPLEMENT_BASE_REMOTE_REF" >"$reason_file"
+  printf '%s missing after fetch — cannot create implement worktree\n' "$IMPLEMENT_BASE_REMOTE_REF"
   return 1
 }
 
-# What the day needs before it is allowed to spend itself: the tools, and a
-# fresh trunk to base an implement branch on. Nothing here judges a
+# What the day needs before it is allowed to spend itself: herdr, and a
+# fresh trunk to base a ship workspace on. Nothing here judges a
 # find or costs an agent call, so a failure means the day was never attempted —
 # the stamp stays off and the next tick in the window tries again. Prints the
 # reason on stdout for the caller to log and alert on.
 preflight_repo() {
   local repo_path=$1
   local fixture=${2:-}
-  local reason_file
+  local out
 
-  if ! command -v "$WT_BIN" >/dev/null 2>&1; then
-    printf 'Worktrunk (%s) not found\n' "$WT_BIN"
+  if ! command -v "$HERDR_BIN" >/dev/null 2>&1; then
+    printf 'herdr (%s) not found\n' "$HERDR_BIN"
     return 1
   fi
 
-  reason_file=$(mktemp)
-  if ! resolve_implement_base "$repo_path" "$fixture" "$reason_file" >/dev/null; then
-    cat "$reason_file"
-    rm -f "$reason_file"
+  if ! out=$(resolve_implement_base "$repo_path" "$fixture"); then
+    printf '%s\n' "$out"
     return 1
   fi
-  rm -f "$reason_file"
   return 0
 }
 
@@ -648,52 +620,10 @@ worktree_path_from_wt_json() {
   '
 }
 
-# Worktrunk checkout on <prefix>/<slug>-<YYYYMMDD> from the trunk (after fetch).
-# Prints the absolute checkout path. Reuses an existing branch without --create.
-# Returns non-zero when base cannot be resolved (unless fixture fallback applies).
-create_implement_worktree() {
-  local repo_path=$1
-  local branch_name=$2
-  local fixture=${3:-}
-  local base_ref reason_file switch_output worktree_path
-  local -a switch_args
-
-  if ! command -v "$WT_BIN" >/dev/null 2>&1; then
-    printf 'inchworm: Worktrunk (wt) is required but not found\n' >&2
-    return 1
-  fi
-
-  reason_file=$(mktemp)
-  if ! base_ref=$(resolve_implement_base "$repo_path" "$fixture" "$reason_file"); then
-    printf 'inchworm: %s' "$(cat "$reason_file")" >&2
-    printf '\n' >&2
-    rm -f "$reason_file"
-    return 1
-  fi
-  rm -f "$reason_file"
-
-  cleanup_implement_worktree "$repo_path" "" "$branch_name"
-
-  switch_args=(switch --no-cd --format json --clobber)
-  if git -C "$repo_path" show-ref --verify --quiet "refs/heads/${branch_name}"; then
-    switch_args+=("$branch_name")
-  else
-    switch_args+=(--create --base="$base_ref" "$branch_name")
-  fi
-
-  if ! switch_output=$("$WT_BIN" -C "$repo_path" -y "${switch_args[@]}"); then
-    return 1
-  fi
-  worktree_path=$(printf '%s\n' "$switch_output" | worktree_path_from_wt_json) || return 1
-
-  ensure_workspace_trusted "$worktree_path" "$repo_path"
-  printf '%s\n' "$worktree_path"
-}
-
-# The agent CLI refuses to start in an untrusted directory, and a fresh worktree is
-# never trusted — fatal here because the run is non-interactive and --trust is
-# forbidden. Trust is a marker file keyed by a slug of the workspace's *physical*
-# path (the agent resolves symlinks), so resolve before slugifying.
+# The agent CLI refuses an untrusted directory. A fresh worktree is never trusted,
+# and --trust is forbidden on a non-interactive run, so write the same marker the
+# CLI would. The slug is the workspace's physical path (the agent resolves
+# symlinks).
 workspace_trust_slug() {
   printf '%s' "$1" | sed 's/[^a-zA-Z0-9]/-/g; s/--*/-/g; s/^-*//; s/-*$//'
 }
@@ -725,139 +655,14 @@ ensure_workspace_trusted() {
   }
 }
 
-# Remove the implement Worktrunk checkout; keep the implement branch.
-# Never deletes the trunk / develop / main / master. Prefers branch name; path is fallback.
-cleanup_implement_worktree() {
-  local repo_path=$1
-  local worktree_path=${2:-}
-  local branch_name=${3:-}
-  local target=""
-  local repo_physical=""
-  local target_physical=""
-
-  case "$branch_name" in
-    "$IMPLEMENT_BASE_BRANCH"|develop|main|master)
-      printf 'inchworm: refusing to remove protected branch %s\n' "$branch_name" >&2
-      return 0
-      ;;
-  esac
-
-  if [[ -n "$branch_name" ]]; then
-    target=$branch_name
-  elif [[ -n "$worktree_path" ]]; then
-    repo_physical=$(CDPATH= cd "$repo_path" 2>/dev/null && pwd -P) || repo_physical=$repo_path
-    target_physical=$(CDPATH= cd "$worktree_path" 2>/dev/null && pwd -P) || target_physical=$worktree_path
-    if [[ "$target_physical" == "$repo_physical" ]]; then
-      printf 'inchworm: refusing to remove the primary checkout\n' >&2
-      return 0
-    fi
-    target=$worktree_path
-  else
-    return 0
-  fi
-
-  if ! command -v "$WT_BIN" >/dev/null 2>&1; then
-    return 0
-  fi
-  "$WT_BIN" -C "$repo_path" -y remove --no-delete-branch --force --foreground "$target" >/dev/null 2>&1 || true
-}
-
-# Scratch dir for agent-written PR copy. Sits under the already-gitignored
-# .inchworm/ path so the draft never becomes part of the commit.
-PR_DRAFT_DIR=".inchworm/pr"
+# Thin-check writes these under the already-gitignored .inchworm/ path.
 PLAN_PATH=".inchworm/plan.md"
 PLAN_RESULT_PATH=".inchworm/plan-result"
 
-# Anything a human sees — branch, commit, PR title — is written as the author's
-# own work. The draft body may end with PR_FOOTER, and only that. This is the
-# guard against the runner naming itself in that copy.
-# The name only leaks when it reads as a word. Path components are exempt: a
-# leading `.` or `/` does not count (`.inchworm/pr`, `bin/inchworm`). A name
-# that *starts* the string still counts (`inchworm/…` as a branch). Plain
-# `grep -w` would still match those paths.
-TOOL_NAME_RE='(^|[^[:alnum:]_./])inchworm([^[:alnum:]_]|$)'
-
-mentions_tool_name() {
-  printf '%s' "$1" | grep -qiE "$TOOL_NAME_RE"
-}
-
-# The one allowed PR-body mention. Appended after the name check, so the
-# agent's own title and body still must not name the runner.
-PR_FOOTER='Picked and implemented by [inchworm](https://github.com/notnotdrew/dots/blob/main/docs/inchworm.md).'
-
-append_pr_footer() {
-  local body=$1
-
-  if [[ -z "${body//[[:space:]]/}" ]]; then
-    printf '%s' "$PR_FOOTER"
-    return
-  fi
-  printf '%s\n\n%s' "$body" "$PR_FOOTER"
-}
-
-# Trim, drop a leading markdown heading marker, cap at a reviewable length.
-clean_pr_title() {
-  local raw=$1
-  raw=${raw//$'\r'/}
-  raw=$(printf '%s' "$raw" | sed 's/^#\{1,6\}[[:space:]]*//; s/^[[:space:]]*//; s/[[:space:]]*$//')
-  printf '%s' "${raw:0:100}"
-}
-
-# Sentence-case subject without a trailing period, Tim Pope length.
-subject_from_title() {
-  local raw=$1
-  raw=$(printf '%s' "$raw" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/\.$//')
-  if [[ -z "$raw" ]]; then
-    printf 'Apply small fix'
-    return
-  fi
-  printf '%s%s' "$(printf '%s' "${raw:0:1}" | tr '[:lower:]' '[:upper:]')" "${raw:1:71}"
-}
-
-# Why the change was made, in the words the find already used.
-context_body_for() {
-  local summary=$1
-  local evidence=$2
-  local body=""
-
-  if [[ -n "${summary//[[:space:]]/}" ]]; then
-    body="$summary"
-  fi
-  if [[ -n "${evidence//[[:space:]]/}" ]]; then
-    if [[ -n "$body" ]]; then
-      body+=$'\n\n'
-    fi
-    body+="Context: ${evidence}"
-  fi
-  printf '%s' "$body"
-}
-
-commit_with_message() {
-  local worktree_path=$1
-  local subject=$2
-  local body=$3
-
-  if [[ -n "${body//[[:space:]]/}" ]]; then
-    git -C "$worktree_path" commit -q -m "$subject" -m "$body"
-  else
-    git -C "$worktree_path" commit -q -m "$subject"
-  fi
-}
-
-# Fixture success: tiny commit in worktree so the branch exists for draft PR.
-# File must not live under gitignored `.inchworm/` or `git add` fails.
-implement_fixture_success() {
-  local worktree_path=$1
-  local subject=$2
-  printf 'implement fixture\n' >"${worktree_path}/implement-fixture.txt"
-  git -C "$worktree_path" add implement-fixture.txt
-  commit_with_message "$worktree_path" "$subject" ""
-}
-
-# Plan a selected find in a fresh agent context. A successful planning pass
+# Plan a selected find in the registered checkout. A successful planning pass
 # writes the plan only; it does not implement.
 plan_with_agent() {
-  local worktree_path=$1
+  local repo_path=$1
   local find_title=$2
   local find_summary=$3
   local find_evidence=$4
@@ -865,8 +670,8 @@ plan_with_agent() {
   local agent_bin="${INCHWORM_AGENT:-agent}"
   local prompt
 
-  rm -f "${worktree_path}/${PLAN_PATH}" "${worktree_path}/${PLAN_RESULT_PATH}"
-  mkdir -p "${worktree_path}/$(dirname "$PLAN_PATH")"
+  rm -f "${repo_path}/${PLAN_PATH}" "${repo_path}/${PLAN_RESULT_PATH}"
+  mkdir -p "${repo_path}/$(dirname "$PLAN_PATH")"
 
   prompt="Thin check for: ${find_title}"
   if [[ -n "${find_summary//[[:space:]]/}" ]]; then
@@ -883,253 +688,9 @@ plan_with_agent() {
   prompt+=$(append_repo_guidance_block "$guidance")
 
   (
-    cd "$worktree_path" || exit 1
+    cd "$repo_path" || exit 1
     "$agent_bin" -p "$prompt"
   )
-}
-
-# Implement the plan in a fresh agent context. Commits and writes PR copy, then
-# stops. Never --yolo/--force/--trust. Does not push or open a pull request.
-implement_with_agent() {
-  local worktree_path=$1
-  local find_title=$2
-  local find_summary=$3
-  local find_evidence=$4
-  local guidance=${5:-}
-  local agent_bin="${INCHWORM_AGENT:-agent}"
-  local prompt
-
-  prompt="Work item: ${find_title}"
-  if [[ -n "${find_summary//[[:space:]]/}" ]]; then
-    prompt+=$'\n\n'"Why it matters: ${find_summary}"
-  fi
-  if [[ -n "${find_evidence//[[:space:]]/}" ]]; then
-    prompt+=$'\n'"Context: ${find_evidence}"
-  fi
-  prompt+=$'\n\n'"Implement the plan at ${PLAN_PATH}."
-  prompt+=$'\n\n'"Make the smallest change that addresses this. Smallest means smallest blast radius, not the smallest diff. If the work is a defect inside unused or otherwise dead code, delete that code instead of patching it when the deletion is still a thin PR. If deletion is too large, stop and say so — do not nibble the internals. Stop when it is done, or when it turns out to be too large for one sitting."
-  prompt+=$'\n\n'"Commit on the current branch. Write the message with the commits skill: an imperative subject under 72 characters, and a body only when a reader needs context the diff cannot give them."
-  prompt+=$'\n\n'"Then write two files for the pull request:"
-  prompt+=$'\n'"- ${PR_DRAFT_DIR}/title.txt — one line, plain English, no ticket ids or prefixes"
-  prompt+=$'\n'"- ${PR_DRAFT_DIR}/body.md — why this change was made, including any issue or error links from the context above. Follow the repository's pull request template when it has one."
-  prompt+=$'\n\n'"Both files are ignored by git, so they stay out of the commit. Review them with the for-humans skill: short sentences, plain words, no filler. Say why the change was made and leave the technical detail to the code."
-  prompt+=$'\n\n'"Write as the engineer making the change. Never mention this prompt, the tooling that started it, automation, or agents in the commit message, the title, or the body."
-  prompt+=$'\n\n'"Do not push and do not open a pull request."
-  prompt+=$(append_repo_guidance_block "$guidance")
-
-  (
-    cd "$worktree_path" || exit 1
-    "$agent_bin" -p "$prompt"
-  )
-}
-
-# A subject and body a reviewer can read. Empty subject is not a message.
-message_is_clean() {
-  local subject=$1
-  local body=$2
-  [[ -n "${subject//[[:space:]]/}" ]] || return 1
-  ! mentions_tool_name "$subject" && ! mentions_tool_name "$body"
-}
-
-# Uncommitted edits outside runner scratch. Those are what a leftover commit lands.
-worktree_has_leftovers() {
-  local worktree_path=$1
-  [[ -n "$(git -C "$worktree_path" status --porcelain -- . ':!.inchworm')" ]]
-}
-
-# Agents often leave edits uncommitted; capture them so the branch carries the work.
-# `.inchworm/` is runner scratch (plan and PR draft files) and must stay out of the commit.
-commit_leftover_changes() {
-  local worktree_path=$1
-  local subject=$2
-  local body=$3
-
-  if ! worktree_has_leftovers "$worktree_path"; then
-    return 0
-  fi
-
-  # Pathspec exclude still exits non-zero when a global gitignore already
-  # ignores `.inchworm/`. Stage everything, then drop that scratch tree.
-  git -C "$worktree_path" add -A
-  git -C "$worktree_path" reset -q -- .inchworm
-  if git -C "$worktree_path" diff --cached --quiet; then
-    return 0
-  fi
-  if ! commit_with_message "$worktree_path" "$subject" "$body"; then
-    printf 'inchworm: could not commit the remaining edits\n' >&2
-    return 1
-  fi
-}
-
-# Collapse everything ahead of the base onto one commit we wrote ourselves.
-# Failure to produce a clean history is a hard failure — the caller must not
-# publish what is left behind.
-squash_onto_authored_commit() {
-  local worktree_path=$1
-  local base_ref=$2
-  local subject=$3
-  local body=$4
-  local messages
-
-  if ! git -C "$worktree_path" reset -q --soft "$base_ref"; then
-    printf 'inchworm: could not reset onto %s to rewrite the history\n' "$base_ref" >&2
-    return 1
-  fi
-  if git -C "$worktree_path" diff --cached --quiet; then
-    return 0
-  fi
-  if ! commit_with_message "$worktree_path" "$subject" "$body"; then
-    printf 'inchworm: could not write the replacement commit\n' >&2
-    return 1
-  fi
-
-  messages=$(git -C "$worktree_path" log --format='%B' "${base_ref}..HEAD" 2>/dev/null || printf '')
-  if mentions_tool_name "$messages"; then
-    printf 'inchworm: replacement commit message still names the runner\n' >&2
-    return 1
-  fi
-}
-
-# Last line of defence for the reviewer-facing history: if the agent named the
-# runner in a message, collapse the branch onto one commit we wrote ourselves.
-# Rewriting is safe here because nothing has been pushed yet.
-sanitize_branch_commits() {
-  local worktree_path=$1
-  local base_ref=$2
-  local subject=$3
-  local body=$4
-  local messages
-
-  messages=$(git -C "$worktree_path" log --format='%B' "${base_ref}..HEAD" 2>/dev/null || printf '')
-  if ! mentions_tool_name "$messages"; then
-    return 0
-  fi
-
-  printf 'inchworm: commit message named the runner — rewriting as a single commit\n' >&2
-  squash_onto_authored_commit "$worktree_path" "$base_ref" "$subject" "$body"
-}
-
-# First non-empty line of the agent's title file, or nothing we can use.
-read_agent_pr_title() {
-  local worktree_path=$1
-  local file="${worktree_path}/${PR_DRAFT_DIR}/title.txt"
-  local title
-
-  [[ -f "$file" ]] || return 1
-  title=$(clean_pr_title "$(sed -n '/[^[:space:]]/{p;q;}' "$file")")
-  [[ -n "$title" ]] || return 1
-  if mentions_tool_name "$title"; then
-    return 1
-  fi
-  printf '%s' "$title"
-}
-
-# Agent body with any self-naming lines dropped; empty when nothing usable is left.
-read_agent_pr_body() {
-  local worktree_path=$1
-  local file="${worktree_path}/${PR_DRAFT_DIR}/body.md"
-  local body
-
-  [[ -f "$file" ]] || return 1
-  body=$(grep -viE "$TOOL_NAME_RE" "$file" || true)
-  [[ -n "${body//[[:space:]]/}" ]] || return 1
-  if mentions_tool_name "$body"; then
-    return 1
-  fi
-  printf '%s' "$body"
-}
-
-# A branch with no commits ahead of its base cannot become a PR.
-branch_has_commits() {
-  local worktree_path=$1
-  local base_branch=$2
-  local count
-
-  count=$(git -C "$worktree_path" rev-list --count "${base_branch}..HEAD" 2>/dev/null || printf '0')
-  [[ "$count" -gt 0 ]]
-}
-
-# Base for a rewrite once the worktree exists: the trunk was already
-# refreshed to create it, so no second fetch. Fixture repos with no remote fall
-# back to the local branch the worktree was cut from.
-rewrite_base_ref() {
-  local repo_path=$1
-
-  if git -C "$repo_path" rev-parse --verify --quiet "$IMPLEMENT_BASE_REMOTE_REF" >/dev/null; then
-    printf '%s\n' "$IMPLEMENT_BASE_REMOTE_REF"
-    return 0
-  fi
-  printf '%s\n' "$IMPLEMENT_BASE_BRANCH"
-}
-
-# Push the implement branch before `gh pr create`, and again after the fixer has
-# rewritten it. `create` sets the upstream for a branch the remote has never
-# seen; `update` replaces the branch the draft PR already points at, so it needs
-# --force-with-lease — which is also why it refuses to run on a shared branch.
-# Fixture/tests: never touch the network, but say which push was skipped.
-# Live: require origin + successful push, else soft-fail (caller defers/fails).
-push_implement_branch() {
-  local worktree_path=$1
-  local fixture=$2
-  local mode=${3:-create}
-  local branch
-
-  if [[ -n "$fixture" ]]; then
-    if [[ "$mode" == "update" ]]; then
-      printf 'inchworm: fixture mode — skipping the post-fix push (git push --force-with-lease origin HEAD)\n' >&2
-    else
-      printf 'inchworm: fixture mode — skipping the first push (git push -u origin HEAD)\n' >&2
-    fi
-    return 0
-  fi
-
-  if ! git -C "$worktree_path" remote get-url origin >/dev/null 2>&1; then
-    printf 'inchworm: no origin — cannot push implement branch\n' >&2
-    return 1
-  fi
-
-  if [[ "$mode" == "update" ]]; then
-    branch=$(git -C "$worktree_path" rev-parse --abbrev-ref HEAD 2>/dev/null || printf '')
-    case "$branch" in
-      "$IMPLEMENT_BASE_BRANCH"|main|master|HEAD|"")
-        printf 'inchworm: refusing to force-push %s — only an implement branch may be rewritten\n' \
-          "${branch:-an unknown branch}" >&2
-        return 1
-        ;;
-    esac
-    if git -C "$worktree_path" push --force-with-lease origin HEAD; then
-      return 0
-    fi
-    printf 'inchworm: post-fix push failed — the remote draft branch still has the pre-fix history\n' >&2
-    return 1
-  fi
-
-  if git -C "$worktree_path" push -u origin HEAD; then
-    return 0
-  fi
-
-  printf 'inchworm: push failed — deferring draft PR\n' >&2
-  return 1
-}
-
-open_draft_pr() {
-  local worktree_path=$1
-  local title=$2
-  local body_file=$3
-  local pr_out pr_url
-  pr_out=$(
-    cd "$worktree_path" || exit 1
-    "$GH_BIN" pr create --draft \
-      --assignee @me \
-      --base "$IMPLEMENT_BASE_BRANCH" \
-      --title "$title" \
-      --body-file "$body_file"
-  ) || return 1
-  pr_url=$(printf '%s\n' "$pr_out" | grep -Eo 'https://[^[:space:]]+' | head -n1)
-  if [[ -z "$pr_url" ]]; then
-    pr_url=$(printf '%s\n' "$pr_out" | sed -n '/./p' | head -n1)
-  fi
-  printf '%s\n' "$pr_url"
 }
 
 mark_find_deferred() {
@@ -1137,250 +698,161 @@ mark_find_deferred() {
   local find_id=$2
   local reason=$3
   ruby_finds set_status "$repo_path" "$DATA_DIR" "$find_id" deferred
-  printf 'inchworm: implement failed — %s for F-%s (deferred; no draft PR, day not stamped)\n' \
+  printf 'inchworm: thin-check failed — %s for F-%s (deferred; no workspace, day not stamped)\n' \
     "$reason" "$find_id"
   notify_failure "$reason" "F-${find_id} deferred"
 }
 
-# Mark deferred and drop any implement checkout created for this attempt.
-defer_implement_with_cleanup() {
+DELIVERED_WORKTREE=""
+DELIVERED_WORKSPACE=""
+
+# Beside the registered checkout. On failure the caller leaves the day unstamped.
+# Prints nothing.
+deliver_ship_worktree() {
   local repo_path=$1
-  local worktree_path=$2
-  local find_id=$3
-  local reason=$4
-  local branch_name=${5:-}
-  mark_find_deferred "$repo_path" "$find_id" "$reason"
-  cleanup_implement_worktree "$repo_path" "$worktree_path" "$branch_name"
-}
+  local branch_name=$2
+  local fixture=${3:-}
+  local repo_abs base_ref checkout path workspace json_file
 
-# The attempt died on something outside the find — the network, gh, the remote.
-# No draft PR was opened, so the day stays unstamped and a later tick can retry.
-# The find was never judged, and `deferred` is dropped by the next tidy, so it
-# stays open instead of disappearing into that tidy.
-fail_implement_with_cleanup() {
-  local repo_path=$1
-  local worktree_path=$2
-  local find_id=$3
-  local reason=$4
-  local branch_name=${5:-}
-  printf 'inchworm: implement failed — %s for F-%s (find stays open; no draft PR, day not stamped)\n' \
-    "$reason" "$find_id"
-  notify_failure "$reason" "F-${find_id} still open"
-  cleanup_implement_worktree "$repo_path" "$worktree_path" "$branch_name"
-}
-
-# Standard pr-review once after successful draft PR.
-# Sets INCHWORM_REVIEW_ARTIFACT_DIR; fixtures via INCHWORM_REVIEW_FIXTURE or live launcher.
-# Review launcher failure is soft: draft already opened; still continue to fix/ping.
-run_standard_pr_review() {
-  local repo_path=$1
-  local pr_url=$2
-  local review_dir
-  local fixture="${INCHWORM_REVIEW_FIXTURE:-}"
-  local review_bin
-  local review_status=0
-
-  review_dir=$(ruby_review review_dir "$repo_path" "$DATA_DIR")
-  mkdir -p "$review_dir"
-  export INCHWORM_REVIEW_ARTIFACT_DIR="$review_dir"
-
-  if [[ -n "$fixture" ]]; then
-    if [[ -n "${INCHWORM_PR_REVIEW:-}" ]]; then
-      # Tests inject a mock that honors INCHWORM_REVIEW_FIXTURE + ARTIFACT_DIR.
-      INCHWORM_REVIEW_ARTIFACT_DIR="$review_dir" \
-        "${INCHWORM_PR_REVIEW}" --mode standard "$pr_url" || review_status=$?
-    else
-      ruby_review write_fixture "$fixture" "$review_dir"
-      printf 'inchworm: review fixture %s → %s\n' "$fixture" "$review_dir"
-    fi
-  else
-    review_bin=$(resolve_pr_review_bin)
-    INCHWORM_REVIEW_ARTIFACT_DIR="$review_dir" \
-      "$review_bin" --mode standard "$pr_url" || review_status=$?
-  fi
-
-  if [[ "$review_status" -ne 0 ]]; then
-    printf 'inchworm: Standard pr-review exited %s — continuing (draft already open)\n' \
-      "$review_status" >&2
-  fi
-
-  if [[ ! -f "${review_dir}/findings-ledger.md" ]]; then
-    # Soft stub (same shape as fixture `none`) so blocker mapping / ping can proceed.
-    ruby_review write_empty_ledger "$review_dir"
-    printf 'inchworm: wrote stub findings-ledger.md (review artifacts missing)\n' >&2
-  fi
-  printf 'inchworm: Standard pr-review complete → %s\n' "$review_dir"
-}
-
-# Fixture success: leave real work in the worktree, uncommitted, the way a fixer
-# that edited files but never committed does. File must not live under gitignored
-# `.inchworm/` or `git add` skips it.
-fixer_fixture_success() {
-  local worktree_path=$1
-  printf 'fix fixture\n' >"${worktree_path}/fix-fixture.txt"
-}
-
-# Real fixer: agent in the worktree, never --yolo/--force/--trust. The
-# coordinator owns the history and the push, so the agent does neither.
-fix_with_agent() {
-  local repo_path=$1
-  local worktree_path=$2
-  local pr_url=$3
-  local blocker_count=$4
-  local agent_bin="${INCHWORM_AGENT:-agent}"
-  local prompt
-
-  prompt="Fix only verified Class: blocking findings for draft PR ${pr_url} (${blocker_count} blocker(s)). Do not re-review. Never use --yolo, --force, or --trust."
-  prompt+=$'\n\n'"Commit with the commits skill. Write as the engineer making the change: never mention this prompt, tooling, automation, or agents in the message."
-  prompt+=$'\n\n'"Do not push and do not open a pull request."
-  prompt+=$(append_repo_guidance_block "$(load_repo_guidance "${repo_path}/.inchworm.yml")")
-  (
-    cd "$worktree_path" || exit 1
-    "$agent_bin" -p "$prompt"
-  )
-}
-
-# Fixture runs keep the network out of it. The first push was skipped too, so
-# there is no remote branch for the post-fix push to update.
-fixer_push_fixture() {
-  if [[ -n "${INCHWORM_IMPLEMENT_FIXTURE:-}" || -n "${INCHWORM_FIX_FIXTURE:-}" ]]; then
-    printf 'fixture'
-  fi
-}
-
-# Put the worktree back on the SHA the fixer started at so local HEAD matches
-# the already-pushed implement history. The fix stays off the branch.
-restore_fixer_head() {
-  local worktree_path=$1
-  local head_before=$2
-
-  if [[ -n "$head_before" ]]; then
-    if ! git -C "$worktree_path" reset -q --hard "$head_before"; then
-      printf 'inchworm: could not restore the checkout to the pre-fix commit\n' >&2
+  DELIVERED_WORKTREE=""
+  DELIVERED_WORKSPACE=""
+  repo_abs=$repo_path
+  if [[ "$repo_abs" != /* ]]; then
+    if ! repo_abs=$(CDPATH= cd "$repo_path" && pwd); then
       return 1
     fi
   fi
-  printf 'inchworm: the fix stayed local; this checkout matches the pre-fix history\n' >&2
-}
 
-pre_fix_commit_is_clean() {
-  local worktree_path=$1
-  local head_before=$2
-  local implement_full
-
-  [[ -n "$head_before" ]] || return 1
-  implement_full=$(git -C "$worktree_path" log -1 --format='%B' "$head_before" 2>/dev/null || printf '')
-  [[ -n "${implement_full//[[:space:]]/}" ]] || return 1
-  ! mentions_tool_name "$implement_full"
-}
-
-refuse_unpublished_fix() {
-  local worktree_path=$1
-  local head_before=$2
-
-  restore_fixer_head "$worktree_path" "$head_before" || true
-  printf 'inchworm: history after the fix still names the runner — refusing to push it\n' >&2
-}
-
-# The human is pinged next, so by then the fix has to be on the remote draft
-# branch and the history has to read like one authored change. The fixer's own
-# commits plus any leftovers are runner bookkeeping no reviewer asked for, so
-# implement and fix collapse into a single commit before the branch is updated.
-land_fixer_work() {
-  local repo_path=$1
-  local worktree_path=$2
-  local head_before=$3
-  local subject=$4
-  local body=$5
-  local base_ref head_after squash_subject squash_body
-
-  base_ref=$(rewrite_base_ref "$repo_path")
-  if ! commit_leftover_changes "$worktree_path" "$subject" "$body"; then
-    printf 'inchworm: could not commit the fix\n' >&2
-    return 1
-  fi
-  head_after=$(git -C "$worktree_path" rev-parse HEAD 2>/dev/null || printf '')
-  if [[ -n "$head_before" && "$head_after" == "$head_before" ]]; then
-    printf 'inchworm: fixer left no changes — the pushed branch already matches\n'
-    return 0
-  fi
-
-  if pre_fix_commit_is_clean "$worktree_path" "$head_before"; then
-    squash_subject=$(git -C "$worktree_path" log -1 --format='%s' "$head_before")
-    squash_body=$(git -C "$worktree_path" log -1 --format='%b' "$head_before")
-  elif message_is_clean "$subject" "$body"; then
-    squash_subject=$subject
-    squash_body=$body
-  else
-    refuse_unpublished_fix "$worktree_path" "$head_before"
+  if ! base_ref=$(resolve_implement_base "$repo_abs" "$fixture"); then
     return 1
   fi
 
-  printf 'inchworm: squashing the fixed branch into one authored commit\n' >&2
-  if ! squash_onto_authored_commit "$worktree_path" "$base_ref" "$squash_subject" "$squash_body"; then
-    refuse_unpublished_fix "$worktree_path" "$head_before"
+  # Herdr's default is ~/.herdr/worktrees.
+  checkout="${repo_abs}.${branch_name//\//-}"
+  json_file=$(mktemp "${TMPDIR:-/tmp}/inchworm-herdr.XXXXXX") || return 1
+
+  path=""
+  workspace=""
+  if "$HERDR_BIN" worktree create \
+    --cwd "$repo_abs" \
+    --branch "$branch_name" \
+    --base "$base_ref" \
+    --path "$checkout" \
+    --no-focus \
+    >"$json_file" 2>/dev/null; then
+    path=$(ruby_yaml herdr_create_path "$json_file" 2>/dev/null || true)
+    workspace=$(ruby_yaml herdr_create_workspace "$json_file" 2>/dev/null || true)
+  fi
+
+  if [[ "$path" != /* || ! -d "$path" || "$path" == "$repo_abs" ]]; then
+    path=""
+    workspace=""
+    if "$HERDR_BIN" worktree list --cwd "$repo_abs" >"$json_file" 2>/dev/null; then
+      path=$(ruby_yaml herdr_list_path "$json_file" "$branch_name" 2>/dev/null || true)
+      workspace=$(ruby_yaml herdr_list_workspace "$json_file" "$branch_name" 2>/dev/null || true)
+    fi
+  fi
+
+  rm -f "$json_file"
+
+  if [[ "$path" != /* || ! -d "$path" || "$path" == "$repo_abs" ]]; then
     return 1
   fi
 
-  push_implement_branch "$worktree_path" "$(fixer_push_fixture)" update
-}
-
-# One fixer pass when verified blockers exist. Never --yolo/--force/--trust.
-# At most one pass; no second review. A pass that cannot be landed on the remote
-# draft branch is a fixer failure — the caller still pings, but the reviewer is
-# never shown a history we would not publish.
-run_blocking_fixer() {
-  local repo_path=$1
-  local worktree_path=$2
-  local pr_url=$3
-  local blocker_count=$4
-  local subject=$5
-  local body=$6
-  local fix_fixture="${INCHWORM_FIX_FIXTURE:-}"
-  local fix_dir marker head_before pass_note=""
-
-  fix_dir=$(ruby_review fix_dir "$repo_path" "$DATA_DIR")
-  mkdir -p "$fix_dir"
-  marker="${fix_dir}/fixture-ran"
-  head_before=$(git -C "$worktree_path" rev-parse HEAD 2>/dev/null || printf '')
-
-  if [[ -n "$fix_fixture" ]]; then
-    case "$fix_fixture" in
-      success)
-        printf 'success\n' >"$marker"
-        fixer_fixture_success "$worktree_path"
-        pass_note=" (fixture success)"
-        ;;
-      fail)
-        printf 'fail\n' >"$marker"
-        printf 'inchworm: fixer fail — residual blocking findings remain (could not address all blockers)\n'
-        return 1
-        ;;
-      *)
-        printf 'inchworm: unknown INCHWORM_FIX_FIXTURE=%s — treating as fail\n' "$fix_fixture" >&2
-        printf 'fail\n' >"$marker"
-        printf 'inchworm: fixer fail — residual blocking findings remain\n'
-        return 1
-        ;;
-    esac
-  elif ! fix_with_agent "$repo_path" "$worktree_path" "$pr_url" "$blocker_count"; then
-    printf 'inchworm: fixer fail — residual blocking findings remain (agent exited non-zero)\n'
-    return 1
-  fi
-
-  if ! land_fixer_work "$repo_path" "$worktree_path" "$head_before" "$subject" "$body"; then
-    printf 'inchworm: fixer fail — the fix stayed local; the draft PR still shows the pre-fix history\n'
-    return 1
-  fi
-
-  printf 'inchworm: fixer pass — addressed blocking findings%s\n' "$pass_note"
+  DELIVERED_WORKTREE=$path
+  DELIVERED_WORKSPACE=$workspace
   return 0
 }
 
-# A day that ends without a draft PR has to reach the human: the runner is
+root_pane_id() {
+  local workspace=$1
+  local worktree=$2
+  local pane_file pane
+  pane_file=$(mktemp "${TMPDIR:-/tmp}/inchworm-herdr.XXXXXX") || return 1
+  if ! "$HERDR_BIN" pane list --workspace "$workspace" >"$pane_file" 2>/dev/null; then
+    rm -f "$pane_file"
+    return 1
+  fi
+  pane=$(ruby_yaml herdr_pane_id "$pane_file" "$worktree" 2>/dev/null || true)
+  rm -f "$pane_file"
+  [[ -n "$pane" ]] || return 1
+  printf '%s\n' "$pane"
+}
+
+ship_prompt() {
+  local find_title=$1
+  local find_summary=$2
+  local find_evidence=$3
+  local guidance=${4:-}
+
+  cat <<EOF
+Follow ship.
+
+Work item: ${find_title}
+EOF
+  if [[ -n "${find_summary//[[:space:]]/}" ]]; then
+    printf '\nWhy it matters: %s\n' "$find_summary"
+  fi
+  if [[ -n "${find_evidence//[[:space:]]/}" ]]; then
+    printf 'Context: %s\n' "$find_evidence"
+  fi
+  append_repo_guidance_block "$guidance"
+}
+
+# On failure the caller leaves the day unstamped.
+start_ship_agent() {
+  local repo_path=$1
+  local worktree=$2
+  local workspace=$3
+  local find_title=$4
+  local find_summary=$5
+  local find_evidence=$6
+  local guidance=$7
+  local pane prompt name
+
+  ensure_workspace_trusted "$worktree" "$repo_path"
+  if ! pane=$(root_pane_id "$workspace" "$worktree"); then
+    return 1
+  fi
+
+  name="inchworm"
+  if ! "$HERDR_BIN" agent start "$name" --kind cursor --pane "$pane" -- --approve-mcps >/dev/null 2>&1; then
+    return 1
+  fi
+  "$HERDR_BIN" agent wait "$name" --timeout 30000 >/dev/null 2>&1 || true
+
+  prompt=$(ship_prompt "$find_title" "$find_summary" "$find_evidence" "$guidance") || return 1
+  if ! "$HERDR_BIN" agent prompt "$name" "$prompt" >/dev/null 2>&1; then
+    return 1
+  fi
+  return 0
+}
+
+open_ship_workspace() {
+  local repo_path=$1
+  local branch_name=$2
+  local fixture=$3
+  local find_title=$4
+  local find_summary=$5
+  local find_evidence=$6
+  local guidance=$7
+
+  if ! deliver_ship_worktree "$repo_path" "$branch_name" "$fixture"; then
+    return 1
+  fi
+  printf 'inchworm: worktree %s\n' "$DELIVERED_WORKTREE"
+
+  if ! start_ship_agent "$repo_path" "$DELIVERED_WORKTREE" "$DELIVERED_WORKSPACE" \
+    "$find_title" "$find_summary" "$find_evidence" "$guidance"; then
+    return 1
+  fi
+  printf 'inchworm: ship workspace %s\n' "$DELIVERED_WORKSPACE"
+  return 0
+}
+
+# A day that ends without handing off has to reach the human: the runner is
 # unattended and nobody reads the launchd log, so a silent failure is one nobody
-# hears about until they wonder why nothing landed. Same channel as the ping,
-# but it never carries a PR URL, so the two cannot be mistaken for each other.
+# hears about until they wonder why nothing landed.
 notify_failure() {
   local headline=$1
   local detail=${2:-}
@@ -1406,252 +878,74 @@ notify_failure() {
   fi
 }
 
-# Ping after review (+ optional fix). Prefer INCHWORM_NOTIFY; else osascript + always log URL.
-# Always print the ping line. On notify/osascript failure (or missing), print notify fallback.
-ping_draft_pr() {
-  local pr_url=$1
-  local notified=0
-
-  printf 'inchworm: ping — draft PR %s\n' "$pr_url"
-
-  if [[ -n "${INCHWORM_NOTIFY:-}" ]]; then
-    if "${INCHWORM_NOTIFY}" "$pr_url"; then
-      notified=1
-    fi
-  elif command -v osascript >/dev/null 2>&1; then
-    if osascript -e "display notification \"Inchworm draft ready\" with title \"inchworm\" subtitle \"${pr_url}\"" 2>/dev/null; then
-      notified=1
-    fi
-  fi
-
-  if [[ "$notified" -eq 0 ]]; then
-    printf 'inchworm: notify fallback — logged PR URL\n'
-  fi
-}
-
-# After successful draft PR: review once → optional one fix pass (rewritten and
-# pushed onto the draft branch) → ping. No second review. The find's subject and
-# body are the fallback when the pre-fix implement commit cannot be reused.
-run_review_fix_ping() {
-  local repo_path=$1
-  local worktree_path=$2
-  local pr_url=$3
-  local commit_subject=$4
-  local commit_body=$5
-  local branch_name=${6:-}
-  local review_dir ledger_path blocker_count
-
-  run_standard_pr_review "$repo_path" "$pr_url"
-  # Same path as run_standard_pr_review (DATA_DIR/<path-hash>/review/).
-  review_dir="${INCHWORM_REVIEW_ARTIFACT_DIR:-$(ruby_review review_dir "$repo_path" "$DATA_DIR")}"
-  ledger_path="${review_dir}/findings-ledger.md"
-  blocker_count=0
-  if [[ -f "$ledger_path" ]]; then
-    blocker_count=$(ruby_review blocking_count "$ledger_path")
-  fi
-
-  if [[ "$blocker_count" -gt 0 ]]; then
-    printf 'inchworm: %s verified blocking finding(s) — running one fixer pass\n' "$blocker_count"
-    run_blocking_fixer "$repo_path" "$worktree_path" "$pr_url" "$blocker_count" \
-      "$commit_subject" "$commit_body" || true
-  else
-    printf 'inchworm: no verified blockers — skipping fixer\n'
-  fi
-
-  ping_draft_pr "$pr_url"
-  cleanup_implement_worktree "$repo_path" "$worktree_path" "$branch_name"
-}
-
-# After discover selects a find: fixture success commits a tiny file; live plans,
-# then an implementer that commits and stops. Both then share the publish path.
-run_implement_and_pr() {
+# After discover selects a find: fixture too_large marks without a workspace;
+# live runs a thin-check in the registered checkout. A thin find opens a visible
+# Herdr workspace and prompts that agent to follow ship. The day stamps when
+# the prompt lands.
+run_thin_check_and_hand_off() {
   local repo_path=$1
   local repo_yml=$2
   local find_id=$3
   local find_title=$4
   local today=$5
   local fixture="${INCHWORM_IMPLEMENT_FIXTURE:-}"
-  local ymd branch_name branch_prefix worktree_path pr_url base_ref guidance
-  local find_summary find_evidence commit_subject commit_body
-  local leftover_subject leftover_body head_subject head_body agent_title agent_body
-  local pr_title="" pr_body="" pr_body_file
+  local ymd branch_name branch_prefix guidance
+  local find_summary find_evidence
 
   ymd=$(yyyymmdd_from_today "$today")
   set_run_progress "$repo_yml" "plan" "$find_id" "$today"
   branch_prefix=$(resolve_branch_prefix "$repo_path" "$repo_yml")
   branch_name="${branch_prefix}/$(branch_slug_from_id "$find_id")-${ymd}"
-  worktree_path=""
   guidance=$(load_repo_guidance "$repo_yml")
   find_summary=$(find_field "$repo_path" "$find_id" summary)
   find_evidence=$(find_field "$repo_path" "$find_id" evidence)
-  commit_subject=$(subject_from_title "$find_title")
-  commit_body=$(context_body_for "$find_summary" "$find_evidence")
 
   case "$fixture" in
     too_large)
       ruby_finds set_status "$repo_path" "$DATA_DIR" "$find_id" too_large
-      printf 'inchworm: implement too_large — find F-%s marked too_large (no PR)\n' "$find_id"
+      printf 'inchworm: plan not thin — find F-%s marked too_large (no workspace)\n' "$find_id"
+      return 0
+      ;;
+    fail)
+      printf 'inchworm: ship workspace not opened for F-%s; a later tick retries\n' "$find_id"
       return 0
       ;;
     success)
-      if ! worktree_path=$(create_implement_worktree "$repo_path" "$branch_name" "$fixture"); then
-        fail_implement_with_cleanup "$repo_path" "$worktree_path" "$find_id" \
-          "could not base worktree on $IMPLEMENT_BASE_REMOTE_REF" "$branch_name"
-        return 0
-      fi
-      implement_fixture_success "$worktree_path" "$commit_subject"
       ;;
     "")
-      if ! worktree_path=$(create_implement_worktree "$repo_path" "$branch_name" ""); then
-        fail_implement_with_cleanup "$repo_path" "$worktree_path" "$find_id" \
-          "could not base worktree on $IMPLEMENT_BASE_REMOTE_REF" "$branch_name"
-        return 0
-      fi
-      if ! plan_with_agent "$worktree_path" "$find_title" "$find_summary" \
+      if ! plan_with_agent "$repo_path" "$find_title" "$find_summary" \
         "$find_evidence" "$guidance"; then
-        defer_implement_with_cleanup "$repo_path" "$worktree_path" "$find_id" \
-          "planning agent exited non-zero" "$branch_name"
+        mark_find_deferred "$repo_path" "$find_id" "planning agent exited non-zero"
         return 0
       fi
 
-      if [[ ! -s "${worktree_path}/${PLAN_PATH}" ]]; then
-        if [[ "$(cat "${worktree_path}/${PLAN_RESULT_PATH}" 2>/dev/null || true)" == "not_thin" ]]; then
+      if [[ ! -s "${repo_path}/${PLAN_PATH}" ]]; then
+        if [[ "$(cat "${repo_path}/${PLAN_RESULT_PATH}" 2>/dev/null || true)" == "not_thin" ]]; then
           ruby_finds set_status "$repo_path" "$DATA_DIR" "$find_id" too_large
-          printf 'inchworm: plan not thin — find F-%s marked too_large (no PR)\n' "$find_id"
-          cleanup_implement_worktree "$repo_path" "$worktree_path" "$branch_name"
+          printf 'inchworm: plan not thin — find F-%s marked too_large (no workspace)\n' "$find_id"
           return 0
         fi
-        defer_implement_with_cleanup "$repo_path" "$worktree_path" "$find_id" \
-          "planning agent produced no plan" "$branch_name"
-        return 0
-      fi
-
-      set_run_progress "$repo_yml" "implement" "$find_id" "$today"
-      if ! implement_with_agent "$worktree_path" "$find_title" "$find_summary" \
-        "$find_evidence" "$guidance"; then
-        defer_implement_with_cleanup "$repo_path" "$worktree_path" "$find_id" \
-          "implement agent exited non-zero" "$branch_name"
+        mark_find_deferred "$repo_path" "$find_id" "planning agent produced no plan"
         return 0
       fi
       ;;
-    fail|*)
-      if [[ "$fixture" != "fail" ]]; then
-        printf 'inchworm: unknown INCHWORM_IMPLEMENT_FIXTURE=%s — treating as fail\n' "$fixture" >&2
-      fi
-      mark_find_deferred "$repo_path" "$find_id" "fixture fail"
+    *)
+      printf 'inchworm: unknown INCHWORM_IMPLEMENT_FIXTURE=%s — treating as fail\n' "$fixture" >&2
+      printf 'inchworm: ship workspace not opened for F-%s; a later tick retries\n' "$find_id"
       return 0
       ;;
   esac
 
-  set_run_progress "$repo_yml" "implement" "$find_id" "$today"
-  # Shared publish path (fixture success and live). Leftovers land before the
-  # no-commits check so an agent that edits and does not commit still ships.
-  # A find whose own words name the runner cannot label that commit: use a
-  # clean commit already on the branch, or the agent's title, or defer before
-  # writing a message a reviewer would see.
-  base_ref=$(rewrite_base_ref "$repo_path")
-  leftover_subject=$commit_subject
-  leftover_body=$commit_body
-  if worktree_has_leftovers "$worktree_path" \
-    && ! message_is_clean "$leftover_subject" "$leftover_body"; then
-    if branch_has_commits "$worktree_path" "$base_ref"; then
-      head_subject=$(git -C "$worktree_path" log -1 --format='%s')
-      head_body=$(git -C "$worktree_path" log -1 --format='%b')
-      if message_is_clean "$head_subject" "$head_body"; then
-        leftover_subject=$head_subject
-        leftover_body=$head_body
-      fi
-    fi
-    if ! message_is_clean "$leftover_subject" "$leftover_body"; then
-      agent_title=$(read_agent_pr_title "$worktree_path" || true)
-      agent_body=$(read_agent_pr_body "$worktree_path" || true)
-      if message_is_clean "$agent_title" "$agent_body"; then
-        leftover_subject=$agent_title
-        leftover_body=$agent_body
-      fi
-    fi
-    if ! message_is_clean "$leftover_subject" "$leftover_body"; then
-      defer_implement_with_cleanup "$repo_path" "$worktree_path" "$find_id" \
-        "commit message would name the runner" "$branch_name"
-      return 0
-    fi
-  fi
-  if ! commit_leftover_changes "$worktree_path" "$leftover_subject" "$leftover_body"; then
-    defer_implement_with_cleanup "$repo_path" "$worktree_path" "$find_id" \
-      "could not commit the remaining edits" "$branch_name"
-    return 0
-  fi
-  if ! branch_has_commits "$worktree_path" "$base_ref"; then
-    defer_implement_with_cleanup "$repo_path" "$worktree_path" "$find_id" \
-      "no commits ahead of the base" "$branch_name"
-    return 0
-  fi
-  if ! sanitize_branch_commits "$worktree_path" "$base_ref" "$commit_subject" "$commit_body"; then
-    defer_implement_with_cleanup "$repo_path" "$worktree_path" "$find_id" \
-      "could not rewrite a commit that names the runner" "$branch_name"
+  set_run_progress "$repo_yml" "handoff" "$find_id" "$today"
+  if ! open_ship_workspace "$repo_path" "$branch_name" "$fixture" \
+    "$find_title" "$find_summary" "$find_evidence" "$guidance"; then
+    printf 'inchworm: ship workspace not opened for F-%s; a later tick retries\n' "$find_id"
     return 0
   fi
 
-  if [[ -f "${worktree_path}/${PR_DRAFT_DIR}/title.txt" ]] \
-    && ! pr_title=$(read_agent_pr_title "$worktree_path"); then
-    defer_implement_with_cleanup "$repo_path" "$worktree_path" "$find_id" \
-      "PR title or body would name the runner" "$branch_name"
-    return 0
-  fi
-  if [[ -f "${worktree_path}/${PR_DRAFT_DIR}/body.md" ]] \
-    && ! pr_body=$(read_agent_pr_body "$worktree_path"); then
-    defer_implement_with_cleanup "$repo_path" "$worktree_path" "$find_id" \
-      "PR title or body would name the runner" "$branch_name"
-    return 0
-  fi
-
-  # Resolve the reviewer-facing copy before anything leaves the machine: a find
-  # whose own words name the runner is deferred rather than opened as a draft.
-  # Absent agent files fall back to the find. A present file that cannot be
-  # read is already deferred above.
-  if [[ -z "$pr_title" ]]; then
-    pr_title=$(subject_from_title "$find_title")
-  fi
-  if [[ -z "$pr_body" ]]; then
-    pr_body=$(context_body_for "$find_summary" "$find_evidence")
-  fi
-  if mentions_tool_name "$pr_title" || mentions_tool_name "$pr_body"; then
-    defer_implement_with_cleanup "$repo_path" "$worktree_path" "$find_id" \
-      "PR title or body would name the runner" "$branch_name"
-    return 0
-  fi
-  pr_body=$(append_pr_footer "$pr_body")
-
-  if ! push_implement_branch "$worktree_path" "$fixture"; then
-    fail_implement_with_cleanup "$repo_path" "$worktree_path" "$find_id" \
-      "push failed" "$branch_name"
-    return 0
-  fi
-
-  pr_body_file=$(mktemp "${TMPDIR:-/tmp}/inchworm-pr-body.XXXXXX")
-  printf '%s\n' "$pr_body" >"$pr_body_file"
-
-  pr_url=$(open_draft_pr "$worktree_path" "$pr_title" "$pr_body_file") || {
-    rm -f "$pr_body_file"
-    fail_implement_with_cleanup "$repo_path" "$worktree_path" "$find_id" \
-      "draft PR create failed" "$branch_name"
-    return 0
-  }
-  rm -f "$pr_body_file"
-  if [[ -z "$pr_url" ]]; then
-    fail_implement_with_cleanup "$repo_path" "$worktree_path" "$find_id" \
-      "no PR URL" "$branch_name"
-    return 0
-  fi
-
-  ruby_yaml set_state "$repo_yml" "active_draft_pr" "$pr_url"
   ruby_yaml set_state "$repo_yml" "last_run_date" "$today"
   clear_run_progress "$repo_yml"
-  ruby_finds set_status "$repo_path" "$DATA_DIR" "$find_id" in_pr
-  printf 'inchworm: opened draft PR %s\n' "$pr_url"
-
-  run_review_fix_ping "$repo_path" "$worktree_path" "$pr_url" "$commit_subject" \
-    "$commit_body" "$branch_name"
+  printf 'inchworm: handed F-%s to ship\n' "$find_id"
 }
 
 # FDA-scoped LaunchAgent executable: a private copy of bash (not /bin/bash).
@@ -1862,9 +1156,9 @@ cmd_init() {
 }
 
 # Progress is the in-flight lock. last_run_date is the finished day, and it is
-# written only when a draft PR opens or discover has nothing to pick. A tick
+# written only when the ship prompt lands or discover has nothing to pick. A tick
 # that sees a live pid skips. A dead pid or a previous day is a crashed run:
-# clear it and let this tick proceed. The human watches for a draft PR.
+# clear it and let this tick proceed. The human watches for a visible workspace.
 CURRENT_PROGRESS_YML=""
 
 clear_run_progress() {
@@ -1923,7 +1217,7 @@ skip_if_run_in_progress() {
   return 0
 }
 
-# Core: preflight + progress + discover + implement + draft PR + review/fix/ping.
+# Core: preflight + progress + discover + thin-check + Herdr ship handoff.
 # Schedule, same-day, and blocking-draft gates live only on the auto entry point.
 # A live progress record blocks both entry points so two ticks cannot overlap.
 run_core_for_repo() {
@@ -1942,7 +1236,7 @@ run_core_for_repo() {
   # Nothing below this point is free — scouts cost agent calls — so the things
   # that must hold for any of it to land are checked first. A failure here is a
   # day that never started. Progress is recorded after that. The day is stamped
-  # when a draft PR opens, or when there is nothing left to pick.
+  # when the ship prompt lands, or when there is nothing left to pick.
   if ! preflight_reason=$(preflight_repo "$repo_path" "${INCHWORM_IMPLEMENT_FIXTURE:-}"); then
     printf 'inchworm: skip %s — preflight failed: %s (no stamp; next tick in the window retries)\n' \
       "$repo_path" "$preflight_reason"
@@ -1971,7 +1265,7 @@ run_core_for_repo() {
   fi
   [[ -n "$find_title" ]] || find_title="$find_id"
 
-  run_implement_and_pr "$repo_path" "$repo_yml" "$find_id" "$find_title" "$today"
+  run_thin_check_and_hand_off "$repo_path" "$repo_yml" "$find_id" "$find_title" "$today"
   clear_run_progress "$repo_yml"
 }
 
