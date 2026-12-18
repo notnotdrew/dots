@@ -2,6 +2,9 @@
   "mcpServers": {
     "screensteps-staging": {
       "url": "https://mcp.screenstepsstaging.app/docs/mcp"
+    },
+    "screensteps-bmls": {
+      "url": "https://mcp.screensteps.app/bmls/mcp"
     }
   }
 }
