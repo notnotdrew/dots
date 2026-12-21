@@ -1,0 +1,4 @@
+interface:
+  display_name: "Train skill"
+  short_description: "Refine a skill against training material until gold holds"
+  default_prompt: "Train this skill against the material: "
