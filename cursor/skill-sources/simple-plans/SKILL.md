@@ -35,6 +35,7 @@ Hand off instead of stretching this skill:
 | Idea still mush; pressure-test decisions | `grill` |
 | Ultra-thin vertical slices (minutes–hours) | `elephant-carpaccio` |
 | Review existing code as grug / BSSN | `grug-brain` or `bssn` |
+| Plan exists; is the design more machinery than the hole | `check-design` |
 
 Do not invent a plan when the idea is still mush. Say so and offer `grill`.
 
@@ -158,6 +159,6 @@ Each iteration:
 - End state first; steps exist to reach it.
 - Ask once, then write. Do not stall for nice-to-have context.
 - Prefer a short list of story-shaped steps over a complete-looking document. Prefer a thin meaningful slice over bundling beats so the list looks smaller.
-- After writing `plan.md`, run the `simplify-code` loop.
+- After writing `plan.md`, run the `simplify-code` loop. That pass preserves the design. `check-design` is the gate that can reject it. Do not fold that gate into this skill.
 - If the user asked for TDD, stop and use `tdd-plan` instead of smuggling cycles into this template.
 - Do not execute the plan unless the user asks.

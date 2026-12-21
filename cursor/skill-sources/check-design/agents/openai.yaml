@@ -1,0 +1,4 @@
+interface:
+  display_name: "Check design"
+  short_description: "Test whether a plan is more machinery than the hole needs"
+  default_prompt: "Check whether this plan is more machinery than the hole needs: "
