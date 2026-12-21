@@ -32,8 +32,10 @@ Read the plan, the code it names, and the write site of any resource it coordina
 | Contention | a queue, lock, restore, idle-wait, or source/dest split around a "shared" resource | Read the **write site**. Is the resource exclusive? Cookies: Path, Domain, Name. CORS, cache, CSP, auth: the service that sets the header. |
 | Already there | the plan protects or re-solves a path that already works | Read that path on `main`. If it already survives the new work, the plan should not wrap it. |
 | Extra failure | a coordinator that can fail in a way `main` cannot | Delete it on paper. If `main` already survives that case, the coordinator is new risk, not a fix. |
+| One-shot | a reconstruct, replay, or restore engine for one customer, one incident, that comes out after it runs | If the operations can be named as a list (known rows to move or fix) and that list still hits **Done when**, the engine does not fit. Write the list from the log or a dump; do not ship a walker. A series you still have to compute is not that list. |
+| Extra type | a new type, shell, or builder so two existing paths share construction | If pointing one path at the other still hits **Done when**, the new type does not fit. Prefer the existing service or type, not a new shell. |
 
-A queue, restore, or phase split is a contention claim. Do not take exclusivity from a 403, a timeout, or a plausible story. Read the setter. The setter is often another repo.
+A queue, restore, or phase split is a contention claim. Do not take exclusivity from a 403, a timeout, or a plausible story. Read the setter. The setter is often another repo. Restore there means putting a swapped resource back, not a data restore.
 
 `simple-plans` already looped `simplify-code` on this file. That pass preserves the design. This skill can reject the design.
 
@@ -99,6 +101,8 @@ Then stop. Do not rewrite `plan.md`. Do not start `ship` or `draft-pr`. `ship` i
 ## Guidelines
 
 - Check few pieces, well. The extras that a 50-line version would drop beat a tour of every step.
-- Do not re-check the ticket. That is `check-assumptions`.
+- Do not re-check the ticket. That is `check-assumptions`. Do not sample whether a log or dump has a field.
 - Do not polish wording or merge steps. That is `simple-plans`.
+- A new name or flag that splits two meanings of an existing option is not a miss.
+- Restart when the smaller job is a different shape: no engine, no extra type, no queue or restore, no custom enqueue. Do not restart to drop a helper extract, a flag name, a spec, or a cap on a one-off.
 - Skip the whole thing when the plan is already the smaller job, and say so.
