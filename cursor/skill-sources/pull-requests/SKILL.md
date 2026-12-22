@@ -7,7 +7,7 @@ description: Writes plain pull request titles and short descriptions from the br
 
 Use this skill when the task is to draft or apply a pull request title and description from the real diff against the PR's base.
 
-A title is a commit subject: a plain "what". A description is a commit body with one difference: it always says why, and it may add a brief, simplified view of the code.
+A title is a commit subject: a plain "what". A description is for a teammate who was not in the room: it always says why, then a brief what we did unless the title and why already show the change.
 
 `commits` owns commit messages. Do not concatenate commit bodies and call that a description.
 
@@ -16,8 +16,8 @@ A title is a commit subject: a plain "what". A description is a commit body with
 1. Find the base and read the diff against it, not the working tree. If a description already exists, read that too.
 2. Check for a repository pull request template.
 3. Write a plain one-clause title.
-4. Write one or two sentences of why the work exists. When rewriting, keep the author's intent and cut the rest. Add a high-level view of the code only when that why does not show the shape of the change.
-5. If one of the extra cases applies, add that one piece. A planned follow-up is not an extra case. Otherwise stop.
+4. Write why the work exists, in spoken words a teammate who missed the chat can follow. Add a brief what we did unless the title and why already show the change. When rewriting, keep the author's intent; cut jargon and tours, not the what-we-did.
+5. If a change could look unintentional, note it. If one of the extra cases applies, add that one piece. A planned follow-up is not an extra case. Otherwise stop.
 6. If the user asked to open or update the PR, do that with `gh`. If they asked for wording only, stop at the title and description.
 
 ## Instructions
@@ -36,7 +36,7 @@ The base is the existing PR's base, the stacked parent, or the repository defaul
 
 Write from the diff. A plan, a ticket, or the commit list is context, not the description.
 
-When the PR already has a description, start from that. Keep the author's intent and the facts they stated, and cut the rest. The diff checks those facts. It does not supply a new why.
+When the PR already has a description, start from that. Keep the author's intent and the facts they stated. Cut jargon, process notes, and walks of the diff. Do not strip a what-we-did or an on-purpose note just to get back to why-only. The diff checks those facts. It does not supply a new why.
 
 Do not describe code or consumers the diff does not change.
 
@@ -52,11 +52,13 @@ Say-it-out-loud test: if you would not say the title that way, rewrite it.
 
 A single-commit PR may use the commit subject as the title when that subject is already plain.
 
-### 4. Always say why
+### 4. Always say why, without the room
 
-The description always answers why the work exists, in one or two plain sentences. That is the whole description for most PRs. Stop there.
+The description always answers why the work exists, in one or two plain sentences.
 
-The why is the failure, constraint, or request that led to the change. It is not a description of what the change does for a caller. Say it in spoken words and do not restate it.
+Write it for a teammate who did not see the ticket or the chat. The why is the failure, constraint, or request that led to the change, in spoken words. It is not a description of what the change does for a caller, and it is not a nickname from the work session.
+
+Without-the-room test: if the first sentence needs "this article", a path nickname, or a coined compound to make sense, start from the user-visible failure or what the system is for, then the constraint.
 
 When the change fixes a bug, that sentence is the bug: what actually went wrong. The title already says the fix.
 
@@ -64,21 +66,35 @@ When the change prepares for later work, the why is the step it enables, and whe
 
 When the new code matches an existing interface, name that contract in the why, in one clause ("keeps the contract of the current import endpoint"). Do not list its params, response shape, or error cases. That walks the diff from the outside. Naming the contract is not the same as saying something else was left unchanged.
 
-### 5. Add a view of the code only when the shape is not obvious
+Do not restate the why.
 
-A high-level view is optional. Add one when a reader of the title and the why still could not picture the change without opening the diff: the work moved, the approach is the point, or several commits make one behavior.
+### 5. Say what we did, briefly
+
+After the why, add a short picture of the change when a reader of the title and why would still ask what landed.
 
 When you add one:
 
 - one or two sentences, simplified even at the cost of precision
-- the shape of the change, as if explaining it once across the desk
+- the change in spoken words, as if explaining it once across the desk
 - then stop
 
-Skip the view when the title and why already tell the story. A one-commit, one-behavior PR rarely needs it.
+Skip it when the title already is the change and the why is the whole story. A one-commit, one-behavior PR (lock the stock write; delete an unused endpoint) rarely needs it.
 
-The view is not a tour. Do not name the files, functions, or commits. Do not say what stayed the same. Do not list steps the diff already shows. Bullets only when the parts are truly parallel, and even then prefer a sentence. A kept contract belongs in the why, not here.
+This is not a tour. Do not name the files, functions, or commits. Do not say what stayed the same. Do not list steps the diff already shows.
 
-### 6. Add one piece when the diff cannot carry it
+A short list or table is right when the parts are the same kind and a sentence would pile them. Do not add one because the description has two paragraphs. Prefer a sentence. A kept contract belongs in the why, not here.
+
+Two to four short paragraphs is the usual ceiling. Alternatives considered, sibling-PR walks, and chat confirmations stay out. Name a predecessor only when omitting it would make this change look like it drops that fix.
+
+### 6. Note a change that could look unintentional
+
+If the diff includes something a reviewer could reasonably flag as leftover, accidental, or out of scope, say so in one sentence so they know it is on purpose.
+
+This fires when the extra is real in the diff: files the title does not cover, a hoist or lint placement, a second bug, a dual contract, a known gap, a kept rule beside a new check. Reviewers use the description to judge risk. Do not leave it only in a GitHub comment.
+
+Skip this when the extra is not in the diff, or when it is already obvious from the why or the what-we-did.
+
+### 7. Add one piece when the diff cannot carry it
 
 The why stays one or two sentences. Each case below adds exactly one piece, and only when that case is true. More than one case can apply. None of them is a reason to walk the diff.
 
@@ -92,13 +108,13 @@ A planned follow-up is not this case. Work that will adopt the change later, suc
 
 **A change someone can see.** Attach a screenshot of the result.
 
-### 7. Fill the template, do not invent one
+### 8. Fill the template, do not invent one
 
-If the repo has a template, keep its headings and checkbox lines. Put the why, and the view if there is one, in the section that asks for them. Check only the matching type. Leave the rest as short as the template allows.
+If the repo has a template, keep its headings and checkbox lines. Put the why, the what we did, and any on-purpose note in the section that asks for them. Check only the matching type. Leave the rest as short as the template allows.
 
 Do not add a `Summary`, a `Test plan`, or a verification checklist unless the template has that section. Another instruction that shows that skeleton does not apply here. How it was verified goes in the description only when the template asks.
 
-### 8. Match the response to the ask
+### 9. Match the response to the ask
 
 Wording only: give the title and description.
 
@@ -108,25 +124,27 @@ After a rebase onto a new base, rewrite the description so it still matches the 
 
 When rewriting, do not re-derive the why from callers in the diff. Start from the description that is already there.
 
-### 9. Validate before finalizing
+### 10. Validate before finalizing
 
 - title is one plain clause you would say out loud, imperative, within 72 characters
-- description leads with why the work exists, in one or two sentences, not with what the change does for a caller
+- description leads with why a teammate who missed the chat can follow, in one or two sentences, not with what the change does for a caller
 - a rewrite keeps the author's intent, and does not describe code or consumers the diff does not change
-- a view of the code, if present, is one or two simplified sentences and names no files
+- a what-we-did picture, if present, is one or two simplified sentences, or a short list or table of parallel parts, and names no files
+- a change that could look unintentional is named, or it is not in the diff
+- two to four short paragraphs is the usual ceiling
 - a kept contract is named in one clause, not listed field by field
 - a performance claim has measured before-and-after numbers, or the claim is gone
 - an error that prompted the change has its link
 - a leftover step, if there is one, is something landing requires, and it is a single sentence
 - a planned follow-up is not written up as a leftover step
 - a visible change has a screenshot
-- no file list, no commit list, no "X stays as it is", no process notes
+- no file list, no commit list, no "X stays as it is", no process notes, no invented headings
 - template headings kept, and no section added that the template lacks
 - no AI attribution
 
 ## Examples
 
-**Why only** (most PRs)
+**Why only** (the title already is the change)
 
 ```text
 Serialize inventory updates
@@ -135,7 +153,13 @@ Two workers could both pass the stock check before either wrote,
 so an order could take stock below zero.
 ```
 
-**Why, then a simplified view**
+```text
+Remove the CSV import endpoint
+
+This endpoint was never used, so it can be removed.
+```
+
+**Why, then what we did**
 
 ```text
 Read the plan from JSON output
@@ -143,6 +167,49 @@ Read the plan from JSON output
 A late status reply was replacing the plan. Text output only keeps
 what was printed after the last tool call, so the runner now reads
 the JSON result, which keeps the whole reply.
+```
+
+**Without the room, plus a dual contract that could look accidental**
+
+```text
+Use a POST form for v5 image uploads
+
+The asset service signs the URL a client uses to upload an image.
+It can reject a file that is too large before anyone sends bytes,
+but only if it is given the size.
+
+The public upload API now forwards `file_size` when the caller
+sends it and returns a signed POST form. If `file_size` is omitted,
+the response is still the old signed PUT, so existing clients keep
+working.
+```
+
+**Parallel parts, as a short list**
+
+```text
+Split overlapping holiday overrides
+
+Overlapping holiday overrides have been failing the schedule sync,
+and nothing said so. Ended shifts were still listed.
+
+- Split the override so the days no longer overlap.
+- A failed sync posts to the team channel. Green runs stay quiet.
+- The site drops shifts that have ended.
+- The override tag applies only to the override days.
+```
+
+**A second change that could look unintentional**
+
+```text
+Add rules against leaking tokens
+
+The runner stores whatever a step throws or returns, so a raw
+error from a flow shows the customer's token to anyone who opens
+the failed execution.
+
+The workflows now mask the token they mint so it cannot show in
+CI logs, and gitignore ignores local env files (except the
+example) so they are not committed.
 ```
 
 **Before and after**

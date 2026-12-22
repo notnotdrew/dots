@@ -7,7 +7,7 @@ alwaysApply: true
 
 The title is a plain one-clause what, the same shape as a commit subject.
 
-The description says why, in one or two plain sentences. Add a high-level view of the code only when the title and why do not show the shape of the change, and keep that view brief. Do not walk the diff, list files, or add a Summary and Test plan unless the repository template has those sections.
+The description is for a teammate who was not in the room: why the work exists, then a brief what we did unless the title and why already show it. Keep it short. Note a change that could look unintentional. Do not walk the diff, list files, or add a Summary and Test plan unless the repository template has those sections.
 
 A performance claim includes numbers a subagent measured. An error that prompted the change includes its link. A step someone still has to take gets one sentence. A visible change includes a screenshot.
 

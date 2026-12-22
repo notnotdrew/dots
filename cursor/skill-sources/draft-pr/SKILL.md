@@ -111,7 +111,7 @@ After every planned commit is complete:
 
 Keep every template heading and checkbox line. Check only the matching type. Do not add sections the template does not have (`Summary`, `Test plan`, verification checklists) even when another instruction uses that shape.
 
-Write the title and description by following `pull-requests`: a plain one-clause title, and a why in one or two sentences. Do not narrate the implementation process or restack parent-branch work. After a rebase onto a new base, rewrite the description so it still matches the remaining diff.
+Write the title and description by following `pull-requests`. Do not narrate the implementation process or restack parent-branch work. After a rebase onto a new base, rewrite the description so it still matches the remaining diff.
 
 ## Review the complete PR
 
